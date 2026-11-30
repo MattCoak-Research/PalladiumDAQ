@@ -4,7 +4,9 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
     %digital-I/O-triggered "double gate sweep":
     %   Main instrument (this Control's parent, this.Instrument) - sources a
     %       fixed Bias_V and measures current each time the trigger line
-    %       pulses. Its digital I/O line is an input.
+    %       pulses. Its digital I/O line is an input. (With MainMode =
+    %       "SourceIMeasureV" it instead sources a fixed BiasCurrent_A,
+    %       limited by ComplianceVoltage_V, and measures voltage.)
     %   Second instrument (the Gate, this.SecondInstrument, chosen in the
     %       GUI) - sources a zig-zag pulse train (toreduce hysteresis in the DUT)
     %       about Baseline_V, measuring
@@ -36,7 +38,14 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
         Compliance2450_A (1,1) double = 0.0001;         %A, Main (bias/measure) instrument current limit
         Compliance2450_Gate_A (1,1) double = 0.0001;    %A, Gate (pulse) instrument current limit
 
-        Bias_V       (1,1) double = 0;                  %V, small bias voltage sourced by the Main (parent) instrument for measurement
+        %What the Main (parent) instrument does:
+        %   "SourceVMeasureI" - sources the fixed Bias_V (limited by Compliance2450_A) and measures current (the default)
+        %   "SourceIMeasureV" - sources the fixed BiasCurrent_A (limited by ComplianceVoltage_V) and measures voltage
+        MainMode (1,1) string {mustBeMember(MainMode, ["SourceVMeasureI", "SourceIMeasureV"])} = "SourceVMeasureI";
+
+        Bias_V       (1,1) double = 0;                  %V, small bias voltage sourced by the Main (parent) instrument for measurement (SourceVMeasureI)
+        BiasCurrent_A (1,1) double = 0;                 %A, bias current sourced by the Main instrument (SourceIMeasureV)
+        ComplianceVoltage_V (1,1) double {mustBeNonnegative} = 1;   %V, Main instrument voltage limit (SourceIMeasureV)
         NPLC = 0.01;
 
         PulseWidth_s     (1,1) double {mustBeNonnegative} = 0;                  %s, dwell time at each source level before triggering/measuring
@@ -158,6 +167,7 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             %Subscribe to events
             this.AddGuardedListener(comp, 'Run', @(src,evnt)this.RequestRun(evnt.SweepDetails));
             this.AddGuardedListener(comp, 'Abort', @(src,evnt)this.Abort());
+            this.AddGuardedListener(comp, 'ModeChanged', @(src,evnt)this.SetMode(evnt.Value));
             this.AddGuardedListener(comp, 'InsertSmartTag', @(src,evnt)this.InsertSmartTagRequest(src, evnt, controller));
 
             %Add a plotter as well, to the right
@@ -166,14 +176,84 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             this.Plotter.Layout.Column = 4;
 
             %Default axes: Gate voltage vs Main current (as the original
-            %Python script plotted). The Plotter draws nothing until an x
-            %axis is selected, and UpdateVariables applies these defaults
-            %(it must come after them)
-            this.Plotter.SetDefaultXAxis("Gate_Voltage_V");
-            this.Plotter.SetDefaultYAxis(1, "Current_A");
-            this.Plotter.UpdateVariables(this.GetHeaderNames());
+            %Python script plotted), or voltage in SourceIMeasureV mode
+            this.UpdatePlotterVariables();
             ltr = this.AddGuardedListener(this.Plotter, 'AxesSelectionChange', @(src,evnt)this.PlotterAxesSelectionChange(src));
             this.RegisterEventListener(ltr);
+        end
+
+        function hdrs = GetHeaderNames(this)
+            %Column names, in the order the columns are written in
+            %OnDoubleGateSweepComplete
+            [measuredName, sourceName] = this.GetMainColumnNames();
+            hdrs = ["Gate_Voltage_V", measuredName, ...
+                "Gate_Leakage_Current_A", sourceName, ...
+                "Time_s", "Time_Gate_Instr_s"];
+        end
+
+        function cmds = MainFunctionCommands(this)
+            %The commands that select the Main instrument's source and
+            %measure functions, sent straight after the reset. In current
+            %mode the measure function is set first and then the source
+            %function, as the manual's order for remote operation
+            %
+            %Outputs:
+            %   cmds - string array of the commands to send, in order
+            switch(this.MainMode)
+                case("SourceVMeasureI"); cmds = "smu.source.func = smu.FUNC_DC_VOLTAGE";
+                case("SourceIMeasureV"); cmds = ["smu.measure.func = smu.FUNC_DC_VOLTAGE"; "smu.source.func = smu.FUNC_DC_CURRENT"];
+            end
+        end
+
+        function cmds = MainLevelCommands(this, numMeasurements)
+            %The rest of the Main instrument's set-up, sent once its
+            %source function and overvoltage protection are set: ranges,
+            %bias level, limit, measurement settings, the digital I/O
+            %line, output on and the buffer.
+            %Source ranges are fixed (no range changes mid-sweep) - the
+            %smallest that fits the bias. The range is set before the
+            %level, as a level beyond a fixed range is rejected
+            %
+            %Outputs:
+            %   cmds - string array of the commands to send, in order
+            nts = @Palladium.Core.Instrument.NumberToCommandString;
+            switch(this.MainMode)
+                case("SourceVMeasureI")
+                    cmds = ["smu.source.autorange = smu.OFF"
+                        "smu.source.range = " + nts(Palladium.Instruments.Controls.Keithley2450_Double_GateSweep.SourceRangeFor(this.Bias_V))
+                        "smu.source.level = " + nts(this.Bias_V)
+                        "smu.source.ilimit.level = " + nts(this.Compliance2450_A)
+                        "smu.measure.func = smu.FUNC_DC_CURRENT"
+                        "smu.measure.autorange = smu.OFF"
+                        "smu.measure.range = " + nts(this.Compliance2450_A)];
+                case("SourceIMeasureV")
+                    %Measure range at the voltage limit, then the limit
+                    %after the ranges (the order of the manual's example),
+                    %as a fixed measure range constrains the limit. 10 nA
+                    %is the smallest current range
+                    cmds = ["smu.measure.autorange = smu.OFF"
+                        "smu.measure.range = " + nts(this.ComplianceVoltage_V)
+                        "smu.source.autorange = smu.OFF"
+                        "smu.source.range = " + nts(Palladium.Instruments.Controls.Keithley2450_Double_GateSweep.SourceRangeFor(this.BiasCurrent_A, 10e-9))
+                        "smu.source.level = " + nts(this.BiasCurrent_A)
+                        "smu.source.vlimit.level = " + nts(this.ComplianceVoltage_V)];
+            end
+
+            cmds = [cmds; "smu.measure.nplc = " + nts(this.NPLC); this.SpeedSettingCommands()];
+
+            %Sense mode is stored per measure function, so set it after
+            %the function, and before the output goes on (changing it with
+            %the output on turns the output off)
+            if this.MainFourWire
+                cmds(end+1, 1) = "smu.measure.sense = smu.SENSE_4WIRE";
+            else
+                cmds(end+1, 1) = "smu.measure.sense = smu.SENSE_2WIRE";
+            end
+
+            cmds = [cmds
+                "digio.line[" + nts(this.DigioLine) + "].mode = digio.MODE_DIGITAL_IN"
+                "smu.source.output = smu.ON"
+                "measBuffer = buffer.make(" + nts(numMeasurements) + ")"];
         end
 
         function OnDoubleGateSweepComplete(this, sweepData)
@@ -386,9 +466,11 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
 
             %Unpack the data into columns, in the same order as the headers
             %(buffer data comes back as row vectors)
-            sweepData = [data.Gate_Voltage_V(:), data.Current_A(:), ...
-                data.Gate_Leakage_Current_A(:), data.Bias_Voltage_V(:), ...
+            [measuredName, sourceName] = this.GetMainColumnNames();
+            sweepData = [data.Gate_Voltage_V(:), data.(measuredName)(:), ...
+                data.Gate_Leakage_Current_A(:), data.(sourceName)(:), ...
                 data.Time_2450(:), data.Time_2450_Gate(:)];
+            this.WarnIfMainAtLimit(data.(measuredName));
             data = structfun(@(col) col(:), data, "UniformOutput", false);
 
             this.OnDoubleGateSweepComplete(sweepData);
@@ -405,6 +487,23 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             end
 
             this.Instrument = instr;
+        end
+
+        function SetMode(this, mode)
+            %Set what the Main instrument does (see MainMode), which also
+            %sets the names of its data columns. If the mode changes,
+            %the plotter's choice of variables is brought up to date
+            %
+            %Inputs:
+            %   mode - "SourceVMeasureI" or "SourceIMeasureV"
+            arguments
+                this;
+                mode (1,1) string {mustBeMember(mode, ["SourceVMeasureI", "SourceIMeasureV"])};
+            end
+
+            if mode == this.MainMode; return; end
+            this.MainMode = mode;
+            this.UpdatePlotterVariables();
         end
 
         function SetSecondInstrument(this, instr)
@@ -432,6 +531,31 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             end
         end
 
+        function ValidateSweepSettings(this)
+            %Error, listing every problem found, if the sweep would ask
+            %either instrument for something it cannot or must not do.
+            %Reads each instrument's own overvoltage protection (OVP) and
+            %interlock state, and stores the OVP to restore after the
+            %reset in Configure*. Call before anything is configured
+            problems = strings(0);
+
+            switch(this.MainMode)
+                case("SourceVMeasureI"); [p, this.MainOVPSetting] = this.CheckInstrumentLimits(this.Instrument, "Main (bias/measure)", "Bias", this.Bias_V, this.Compliance2450_A);
+                case("SourceIMeasureV"); [p, this.MainOVPSetting] = this.CheckCurrentSourceLimits(this.Instrument, "Main (bias/measure)", this.BiasCurrent_A, this.ComplianceVoltage_V);
+            end
+            problems = [problems, p];
+            [p, this.GateOVPSetting] = this.CheckInstrumentLimits(this.SecondInstrument, "Gate (pulse)", "Gate pulse train", this.GetGateVoltageExtremes(), this.Compliance2450_Gate_A);
+            problems = [problems, p];
+
+            if this.NPLC < 0.01 || this.NPLC > 10
+                problems(end+1) = "NPLC " + num2str(this.NPLC) + " is outside the 2450's 0.01 to 10 range.";
+            end
+
+            if ~isempty(problems)
+                error("Keithley2450_Double_GateSweep:NothingSourced", "%s", "Double Gate Sweep cannot run - nothing has been sourced:" + newline + "  - " + strjoin(problems, newline + "  - "));
+            end
+        end
+
     end
 
     %% Methods (Protected)
@@ -454,26 +578,6 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             this.TryOnEachInstrument(instrs, @(instr) instr.ClearInterface(), "clear the interface of");
             pause(pause_s);
             this.TryOnEachInstrument(instrs, @(instr) instr.TurnOutputOff(), "turn off the output of");
-        end
-
-        function ApplySpeedSettings(this, instr)
-            %Autozero and source readback - the two instrument settings that
-            %set most of the time per point (see the AutoZero and
-            %SourceReadback properties). Both are stored per function, so
-            %call after the source and measure functions (and the NPLC,
-            %which autozero.once() refreshes the reference for) are set
-            if this.AutoZero
-                instr.WriteCommand("smu.measure.autozero.enable = smu.ON");
-            else
-                instr.WriteCommand("smu.measure.autozero.enable = smu.OFF");
-                instr.WriteCommand("smu.measure.autozero.once()");
-            end
-
-            if this.SourceReadback
-                instr.WriteCommand("smu.source.readback = smu.ON");
-            else
-                instr.WriteCommand("smu.source.readback = smu.OFF");
-            end
         end
 
         function script = BuildLoop2450_Gate_Script(this, idleState, pulseState)
@@ -568,6 +672,42 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             end
         end
 
+        function [problems, ovpSetting] = CheckCurrentSourceLimits(~, instr, roleName, bias_A, vlimit_V)
+            %As CheckInstrumentLimits, for an instrument sourcing a current
+            %(bias_A) with a voltage limit (vlimit_V): the output can swing
+            %up to the voltage limit, so that is what the OVP, interlock
+            %and power envelope checks apply to. Returns a list of
+            %problems (empty if all is well) and the instrument's OVP
+            %setting
+            problems = strings(0);
+            [ovp_V, ovpSetting] = instr.GetVoltageSourceOVP();
+            limitDesc = "voltage limit " + num2str(vlimit_V, 4) + " V";
+
+            %Voltage limit range (it is limited to 210 V, the source span)
+            if vlimit_V < 0.02 || vlimit_V > 210
+                problems(end+1) = roleName + ": " + limitDesc + " is outside the 2450's 0.02 V to 210 V range.";
+            end
+
+            %Must be below the instrument's own overvoltage protection
+            if vlimit_V >= ovp_V
+                problems(end+1) = roleName + ": " + limitDesc + " reaches or exceeds " + instr.Name + "'s overvoltage protection limit of " + ...
+                    num2str(ovp_V) + " V (" + ovpSetting + "), set on the instrument.";
+            end
+
+            %Above 42 V needs the safety interlock
+            if vlimit_V > 42 && ~instr.IsInterlockEngaged()
+                problems(end+1) = roleName + ": " + limitDesc + " is above 42 V, which needs " + instr.Name + "'s safety interlock engaged - it is not, so the output would be limited to below 42 V.";
+            end
+
+            %Current source range (1.05 A at most), and the power envelope
+            %(at most 105 mA above 21 V)
+            if abs(bias_A) > 1.05
+                problems(end+1) = roleName + ": bias current " + num2str(bias_A) + " A is outside the 2450's +/-1.05 A source range.";
+            elseif vlimit_V > 21 && abs(bias_A) > 0.105
+                problems(end+1) = roleName + ": bias current " + num2str(bias_A) + " A is above 105 mA, which the 2450 cannot source above 21 V - " + limitDesc + ".";
+            end
+        end
+
         function [problems, ovpSetting] = CheckInstrumentLimits(~, instr, roleName, levelName, levels, compliance_A)
             %Check the voltage levels and current limit one instrument will
             %use against the 2450's source range, power envelope and
@@ -613,37 +753,12 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
 
             instr.Reset();
 
-            %Fixed source range (no range changes mid-sweep) - the smallest
-            %that fits the bias. Set the range before the level, as a level
-            %beyond a fixed range is rejected. Restore the instrument's own
-            %overvoltage protection, which the reset cleared, before any
-            %level is set
-            instr.WriteCommand("smu.source.func = smu.FUNC_DC_VOLTAGE");
+            %The source function first, then the instrument's own
+            %overvoltage protection (which the reset cleared, and which
+            %is set for the active function) before any level is set
+            this.WriteCommands(instr, this.MainFunctionCommands());
             instr.SetVoltageSourceOVP(this.MainOVPSetting);
-            instr.WriteCommand("smu.source.autorange = smu.OFF");
-            instr.WriteCommand("smu.source.range = " + Palladium.Core.Instrument.NumberToCommandString(Palladium.Instruments.Controls.Keithley2450_Double_GateSweep.SourceRangeFor(this.Bias_V)));
-            instr.WriteCommand("smu.source.level = " + Palladium.Core.Instrument.NumberToCommandString(this.Bias_V));
-            instr.WriteCommand("smu.source.ilimit.level = " + Palladium.Core.Instrument.NumberToCommandString(this.Compliance2450_A));
-
-            instr.WriteCommand("smu.measure.func = smu.FUNC_DC_CURRENT");
-            instr.WriteCommand("smu.measure.autorange = smu.OFF");
-            instr.WriteCommand("smu.measure.range = " + Palladium.Core.Instrument.NumberToCommandString(this.Compliance2450_A));
-            instr.WriteCommand("smu.measure.nplc = " + Palladium.Core.Instrument.NumberToCommandString(this.NPLC));
-            this.ApplySpeedSettings(instr);
-
-            %Sense mode is stored per measure function, so set it after
-            %the function, and before the output goes on (changing it with
-            %the output on turns the output off)
-            if this.MainFourWire
-                instr.WriteCommand("smu.measure.sense = smu.SENSE_4WIRE");
-            else
-                instr.WriteCommand("smu.measure.sense = smu.SENSE_2WIRE");
-            end
-
-            instr.WriteCommand("digio.line[" + Palladium.Core.Instrument.NumberToCommandString(this.DigioLine) + "].mode = digio.MODE_DIGITAL_IN");
-
-            instr.WriteCommand("smu.source.output = smu.ON");
-            instr.WriteCommand("measBuffer = buffer.make(" + Palladium.Core.Instrument.NumberToCommandString(numMeasurements) + ")");
+            this.WriteCommands(instr, this.MainLevelCommands(numMeasurements));
         end
 
         function ConfigureSecondInstrument(this, numMeasurements, idleState)
@@ -670,7 +785,7 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             instr.WriteCommand("smu.measure.autorange = smu.OFF");
             instr.WriteCommand("smu.measure.range = " + Palladium.Core.Instrument.NumberToCommandString(this.Compliance2450_Gate_A));
             instr.WriteCommand("smu.measure.nplc = " + Palladium.Core.Instrument.NumberToCommandString(this.NPLC));
-            this.ApplySpeedSettings(instr);
+            this.WriteCommands(instr, this.SpeedSettingCommands());
 
             instr.WriteCommand("digio.line[" + Palladium.Core.Instrument.NumberToCommandString(this.DigioLine) + "].mode = digio.MODE_DIGITAL_OUT");
             instr.WriteCommand("digio.line[" + Palladium.Core.Instrument.NumberToCommandString(this.DigioLine) + "].state = digio." + idleState);
@@ -713,6 +828,16 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             %halfMax = floor(i/2) + 1 for the last pulse, i = NumPulses - 1
             halfMax = floor((this.NumPulses - 1) / 2) + 1;
             extremes = this.Baseline_V + [-1, 1] * halfMax * this.PulseVoltage_V;
+        end
+
+        function [measuredName, sourceName] = GetMainColumnNames(this)
+            %Names of the Main instrument's data columns, for its mode:
+            %the measured quantity, and the source value read back from
+            %its buffer. They sit in the same positions in either mode
+            switch(this.MainMode)
+                case("SourceVMeasureI"); measuredName = "Current_A"; sourceName = "Bias_Voltage_V";
+                case("SourceIMeasureV"); measuredName = "Voltage_V"; sourceName = "Bias_Current_A";
+            end
         end
 
         function Log(this, message)
@@ -768,8 +893,9 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
                 mainCols = this.SplitInterleavedColumns(mainStr, 3, numMeasurements);
             end
 
-            data.Bias_Voltage_V = mainCols(1, :);
-            data.Current_A = mainCols(2, :);
+            [measuredName, sourceName] = this.GetMainColumnNames();
+            data.(sourceName) = mainCols(1, :);
+            data.(measuredName) = mainCols(2, :);
             data.Time_2450 = mainCols(3, :);
 
             %Gate (pulse) instrument - gateBuffer
@@ -817,6 +943,28 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             end
         end
 
+        function cmds = SpeedSettingCommands(this)
+            %Autozero and source readback - the two instrument settings that
+            %set most of the time per point (see the AutoZero and
+            %SourceReadback properties). Both are stored per function, so
+            %send after the source and measure functions (and the NPLC,
+            %which autozero.once() refreshes the reference for) are set
+            %
+            %Outputs:
+            %   cmds - string array of the commands to send, in order
+            if this.AutoZero
+                cmds = "smu.measure.autozero.enable = smu.ON";
+            else
+                cmds = ["smu.measure.autozero.enable = smu.OFF"; "smu.measure.autozero.once()"];
+            end
+
+            if this.SourceReadback
+                cmds(end+1, 1) = "smu.source.readback = smu.ON";
+            else
+                cmds(end+1, 1) = "smu.source.readback = smu.OFF";
+            end
+        end
+
         function cols = SplitInterleavedColumns(~, str, numCols, numPoints)
             %Split an interleaved printbuffer response into rows, one per
             %column requested (numCols x numPoints)
@@ -835,28 +983,6 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
                 catch err
                     this.LogWarning("Double Gate Sweep: failed to " + actionDescription + " " + instrs{i}.Name + " - check its output is off. Error: " + err.message);
                 end
-            end
-        end
-
-        function ValidateSweepSettings(this)
-            %Error, listing every problem found, if the sweep would ask
-            %either instrument for something it cannot or must not do.
-            %Reads each instrument's own overvoltage protection (OVP) and
-            %interlock state, and stores the OVP to restore after the
-            %reset in Configure*. Call before anything is configured
-            problems = strings(0);
-
-            [p, this.MainOVPSetting] = this.CheckInstrumentLimits(this.Instrument, "Main (bias/measure)", "Bias", this.Bias_V, this.Compliance2450_A);
-            problems = [problems, p];
-            [p, this.GateOVPSetting] = this.CheckInstrumentLimits(this.SecondInstrument, "Gate (pulse)", "Gate pulse train", this.GetGateVoltageExtremes(), this.Compliance2450_Gate_A);
-            problems = [problems, p];
-
-            if this.NPLC < 0.01 || this.NPLC > 10
-                problems(end+1) = "NPLC " + num2str(this.NPLC) + " is outside the 2450's 0.01 to 10 range.";
-            end
-
-            if ~isempty(problems)
-                error("Keithley2450_Double_GateSweep:NothingSourced", "%s", "Double Gate Sweep cannot run - nothing has been sourced:" + newline + "  - " + strjoin(problems, newline + "  - "));
             end
         end
 
@@ -893,7 +1019,30 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
 
             resp = string(strtrim(instr.ReadString()));
         end
-        
+
+        function WarnIfMainAtLimit(this, measured)
+            %In SourceIMeasureV mode, warn if any reading sits at the
+            %voltage limit: the instrument clips there, so such readings
+            %are the limit, not the voltage across the device
+            %
+            %Inputs:
+            %   measured - the Main instrument's measured voltages
+            if this.MainMode ~= "SourceIMeasureV"; return; end
+
+            numAtLimit = nnz(abs(measured) >= 0.99 * this.ComplianceVoltage_V);
+            if numAtLimit > 0
+                this.LogWarning("Double Gate Sweep: " + numAtLimit + " of " + numel(measured) + " Main voltage readings are at the " + ...
+                    num2str(this.ComplianceVoltage_V) + " V voltage limit, so the instrument will have clipped them - raise the limit, or lower the bias current.");
+            end
+        end
+
+        function WriteCommands(~, instr, cmds)
+            %Send each of a string array of commands, in order
+            for i = 1:numel(cmds)
+                instr.WriteCommand(cmds(i));
+            end
+        end
+
     end
 
     %% Methods (Private)
@@ -925,9 +1074,13 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
         function stringLine = CreateSweepMetaDataLine(this)
             SweepParams.Baseline_V = this.Baseline_V;
             SweepParams.PulseVoltage_V = this.PulseVoltage_V;
-            SweepParams.Compliance_Main_A = this.Compliance2450_A;
+            if this.MainMode == "SourceVMeasureI"; SweepParams.Compliance_Main_A = this.Compliance2450_A; end
             SweepParams.Compliance_Gate_A = this.Compliance2450_Gate_A;
-            SweepParams.Bias_V = this.Bias_V;
+            SweepParams.MainMode = this.MainMode;
+            switch(this.MainMode)
+                case("SourceVMeasureI"); SweepParams.Bias_V = this.Bias_V;
+                case("SourceIMeasureV"); SweepParams.BiasCurrent_A = this.BiasCurrent_A; SweepParams.ComplianceVoltage_V = this.ComplianceVoltage_V;
+            end
             SweepParams.NPLC = this.NPLC;
             SweepParams.PulseWidth_s = this.PulseWidth_s;
             SweepParams.OffTime_s = this.OffTime_s;
@@ -963,14 +1116,6 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             end
         end
 
-        function hdrs = GetHeaderNames(~)
-            %Column names, in the order the columns are written in
-            %OnDoubleGateSweepComplete
-            hdrs = ["Gate_Voltage_V", "Current_A", ...
-                "Gate_Leakage_Current_A", "Bias_Voltage_V", ...
-                "Time_s", "Time_Gate_Instr_s"];
-        end
-
         function headersString = GetHeaders(this)
             %Data file headers, as a single tab-separated string (the
             %DataWriter writes the headers argument as one line)
@@ -994,6 +1139,19 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             %Measurement 2450 Settings. The GUI gives compliance in mA
             this.Bias_V = sweepData.BiasV;
             this.Compliance2450_A = sweepData.Meas_Compliance_mA * 1e-3;
+
+            %The Main instrument's mode, and the bias current (given in uA)
+            %and voltage limit used in SourceIMeasureV. Only present if
+            %the GUI's GatherSettings sends them
+            if isfield(sweepData, "MainMode")
+                this.SetMode(sweepData.MainMode);
+            end
+            if isfield(sweepData, "BiasCurrent_uA")
+                this.BiasCurrent_A = sweepData.BiasCurrent_uA * 1e-6;
+            end
+            if isfield(sweepData, "ComplianceVoltage_V")
+                this.ComplianceVoltage_V = sweepData.ComplianceVoltage_V;
+            end
 
             %Gate 2450 Settings
             this.SecondInstrument = sweepData.GateInstr;
@@ -1060,6 +1218,19 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             this.Plotter.TitleForCopiedPlots = this.DataWriter.FileWriteDetails.FileName;
         end
 
+        function UpdatePlotterVariables(this)
+            %Give the plotter the current data column names, with the
+            %default axes: Gate voltage vs the Main instrument's measured
+            %quantity. The Plotter draws nothing until an x axis is
+            %selected, and UpdateVariables applies the defaults (so they
+            %must be set first)
+            if isempty(this.Plotter); return; end
+            [measuredName, ~] = this.GetMainColumnNames();
+            this.Plotter.SetDefaultXAxis("Gate_Voltage_V");
+            this.Plotter.SetDefaultYAxis(1, measuredName);
+            this.Plotter.UpdateVariables(this.GetHeaderNames());
+        end
+
         function WriteData(this, sweepData)
             %Write final details to file if option selected (and a data
             %file was set up - see Run)
@@ -1115,11 +1286,16 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             values = str2double(strsplit(strtrim(string(str)), ","));
         end
 
-        function range = SourceRangeFor(levels)
+        function range = SourceRangeFor(levels, minRange)
             %Value to send as a fixed smu.source.range so every level fits:
             %the instrument picks the smallest range at least this big.
-            %20 mV is the smallest voltage range
-            range = max([abs(levels(:)); 0.02]);
+            %minRange is the smallest range of the function - the default,
+            %20 mV, is the smallest voltage range (10 nA for current)
+            arguments
+                levels;
+                minRange (1,1) double = 0.02;
+            end
+            range = max([abs(levels(:)); minRange]);
         end
 
     end
