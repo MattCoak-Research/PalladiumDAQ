@@ -12,6 +12,16 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
     methods (TestClassSetup)
         function pathSetup(testCase)
             testCase.applyFixture(matlab.unittest.fixtures.PathFixture(fullfile(fileparts(mfilename("fullpath")), "..", "data", "Instrument Testing")));
+            testCase.applyFixture(matlab.unittest.fixtures.PathFixture(fullfile(fileparts(mfilename("fullpath")), "..", "..", "Helpers")));    %TestHelpers
+        end
+    end
+
+    %% Methods (TestMethodSetup)
+    methods (TestMethodSetup)
+        function silenceTheLogger(testCase)
+            %The driver warns when the fake library does not apply the power or bandwidth asked for, which is expected here, so keep the warnings out of the test report.
+            %The tests that check a message was logged reset the Logger first (ResetForTest), to see it
+            TestHelpers.SilenceLogger(testCase);
         end
     end
 
@@ -73,17 +83,17 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             %Not reset to a default: the library's own is read and sent again with the plan
             [instr, server] = testCase.makeInstrument();
             server.Replies("GetInfo|BWSet") = "500";
-            server.Replies("GetInfo|FreqPlan") = "1E6,2E6,1E5,11,-4";
+            server.Replies("GetInfo|FreqPlan") = "1E6,2E6,2E4,51,-4";
 
             instr.RunMeasurement(Power_dBm = -5);
-            testCase.verifyTrue(any(server.Calls == "SetFreqPlan(1, 0.1, 11, -5, 500)"), "Bandwidth kept");
+            testCase.verifyTrue(any(server.Calls == "SetFreqPlan(1, 0.02, 51, -5, 500)"), "Bandwidth kept");
         end
 
         function BandwidthGivenAsTextIsAcceptedTest(testCase)
             %How the VNA Control's drop-down passes it
             [instr, server] = testCase.makeInstrument();
 
-            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 11, "Bandwidth_Hz", "5000"));
+            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51, "Bandwidth_Hz", "5000"));
 
             testCase.verifyTrue(any(contains(server.Calls, ", 5000)")));
         end
@@ -109,7 +119,7 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             for sParameter = ["S12", "S22"]
                 [instr, server] = testCase.makeInstrument();
                 server.Replies("GetInfo|CalType") = "12 Term";
-                instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 11, "MeasMode", sParameter));
+                instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51, "MeasMode", sParameter));
                 testCase.verifyEqual(server.Calls(end), "Measure(All) [background]", sParameter);
             end
         end
@@ -123,7 +133,7 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
                 for sParameter = ["S11", "S21", "S12", "S22"]
                     [instr, server] = testCase.makeInstrument();
                     server.Replies("GetInfo|CalType") = calTypes.(name);
-                    scan = @() instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 11, "MeasMode", sParameter));
+                    scan = @() instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51, "MeasMode", sParameter));
                     label = calTypes.(name) + " calibration, " + sParameter;
                     if any(covered.(name) == sParameter)
                         scan();
@@ -141,7 +151,7 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             server.Replies("GetInfo|CalType") = "S11";
 
             try
-                instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 11, "MeasMode", "S22"));
+                instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51, "MeasMode", "S22"));
                 message = "";
             catch err
                 message = string(err.message);
@@ -154,14 +164,14 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             [instr, server] = testCase.makeInstrument();
             server.Replies("GetInfo|CalType") = "Alln";
 
-            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 11, "MeasMode", "S22"));
+            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51, "MeasMode", "S22"));
 
             testCase.verifyEqual(server.Calls(end), "Measure(All) [background]");
         end
 
         function LogSweepIsRefusedTest(testCase)
             [instr, server] = testCase.makeInstrument();
-            testCase.verifyError(@() instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 11, "SweepType", "Log")), ...
+            testCase.verifyError(@() instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51, "SweepType", "Log")), ...
                 "PicoVNA_NetworkAnalyser:UnsupportedSweepType");
             testCase.verifyEmpty(server.Calls, "Nothing sent");
         end
@@ -170,7 +180,7 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             [instr, server] = testCase.makeInstrument();
             server.Replies("SetFreqPlan") = "Error";
 
-            testCase.verifyError(@() instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 11)), ...
+            testCase.verifyError(@() instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51)), ...
                 "PicoVNA_NetworkAnalyser:CommandFailed");
             testCase.verifyFalse(any(contains(server.Calls, "Measure")), "No sweep");
         end
@@ -180,7 +190,7 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             [instr, server] = testCase.makeInstrument();
             server.BusyChecks = 2;
             testCase.setUpSweepData(server, 3);
-            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 3e6, "NumPoints", 3));
+            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 3e6, "NumPoints", 51));
 
             testCase.verifyFalse(instr.CheckScanComplete(), "Sweeping");
             testCase.verifyFalse(instr.CheckScanComplete(), "Still sweeping");
@@ -192,7 +202,7 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             %The library gives the frequency of each point as well as its value
             [instr, server] = testCase.makeInstrument();
             testCase.setUpSweepData(server, 3);
-            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 3e6, "NumPoints", 3));
+            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 3e6, "NumPoints", 51));
             instr.CheckScanComplete();
 
             data = instr.GetCompletedScanData();
@@ -206,7 +216,7 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             testCase.setUpSweepData(server, 2);
             server.Replies("GetData|S21|real|0") = "1000000,0.5,2000000,0.25";
             server.Replies("GetData|S21|imag|0") = "1000000,-0.1,2000000,-0.2";
-            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 2, "MeasMode", "S21", "MeasUnit", "Real/Imaginary"));
+            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51, "MeasMode", "S21", "MeasUnit", "Real/Imaginary"));
             instr.CheckScanComplete();
 
             data = instr.GetCompletedScanData();
@@ -220,7 +230,7 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             testCase.setUpSweepData(server, 2);
             server.Replies("GetData|S21|real|0") = "1000000,0.3,2000000,0";
             server.Replies("GetData|S21|imag|0") = "1000000,0.4,2000000,1";
-            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 2, "MeasMode", "S21", "MeasUnit", "Absolute"));
+            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51, "MeasMode", "S21", "MeasUnit", "Absolute"));
             instr.CheckScanComplete();
 
             data = instr.GetCompletedScanData();
@@ -232,14 +242,14 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             %The library says only "Error" when the calibration doesn't cover the measurement
             [instr, server] = testCase.makeInstrument();
             server.Replies("Measure") = "Error";
-            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 11));
+            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51));
 
             testCase.verifyTrue(instr.CheckScanComplete(), "A failed sweep ends the scan");
             testCase.verifyError(@() instr.GetCompletedScanData(), "PicoVNA_NetworkAnalyser:MeasureFailed");
 
             testCase.setUpSweepData(server, 2);
             server.Replies("Measure") = "OK";
-            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 2));
+            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51));
             instr.CheckScanComplete();
             testCase.verifyEqual(instr.GetCompletedScanData(), [1e6, -1.5; 2e6, -2.5], "The next scan is not affected");
         end
@@ -248,12 +258,12 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             [instr, server] = testCase.makeInstrument();
             server.Replies("GetInfo|FreqPlan") = "1E6,3E6,1E6,3,0";
             server.Replies("GetData|S11|logmag|0") = "1000000,-1.5,2000000";
-            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 3e6, "NumPoints", 3));
+            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 3e6, "NumPoints", 51));
             instr.CheckScanComplete();
             testCase.verifyError(@() instr.GetCompletedScanData(), "PicoVNA_NetworkAnalyser:DataSizeMismatch");
 
             server.Replies("GetData|S11|logmag|0") = "Error";
-            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 3e6, "NumPoints", 3));
+            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 3e6, "NumPoints", 51));
             instr.CheckScanComplete();
             testCase.verifyError(@() instr.GetCompletedScanData(), "PicoVNA_NetworkAnalyser:DataSizeMismatch", "Not numbers at all");
         end
@@ -262,7 +272,7 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             %The library can't answer during a sweep: the settings and metadata come from before it started
             [instr, server] = testCase.makeInstrument();
             server.BusyChecks = 5;
-            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 11));
+            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51));
             callsAtStart = numel(server.Calls);
 
             settings = instr.GetScanSettings();
@@ -341,7 +351,7 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             %CloseVNA would wait for the sweep, so it is skipped and the process stopped
             [instr, server] = testCase.makeInstrument();
             server.BusyChecks = 100;
-            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 11));
+            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51));
             shared = server.Shared;
 
             instr.CloseForTest();
@@ -392,7 +402,7 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             [instr, server] = testCase.makeInstrument();
             server.DialogsDismissed = "PicoControl2: Start frequency outside existing calibration span. Calibration values will be restored";
 
-            output = evalc("instr.RunScan(struct(""StartFrequency_Hz"", 1e6, ""StopFrequency_Hz"", 2e6, ""NumPoints"", 11));");
+            output = evalc("instr.RunScan(struct(""StartFrequency_Hz"", 1e6, ""StopFrequency_Hz"", 2e6, ""NumPoints"", 51));");
 
             testCase.verifySubstring(output, "Start frequency outside existing calibration span");
             testCase.verifyTrue(any(startsWith(server.Calls, "SetFreqPlan")), "The request was still made");
@@ -460,7 +470,7 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             instr = testCase.connectToSlowStandIn(2);
 
             timer = tic();
-            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 2));
+            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51));
             started_s = toc(timer);
 
             testCase.verifyLessThan(started_s, 1.5, "RunScan doesn't wait for the 2 s sweep");
@@ -477,7 +487,7 @@ classdef test_PicoVNASoftware3 < matlab.unittest.TestCase
             %The sweep is cut off with its process, not waited for (Windows only)
             testCase.assumeTrue(ispc, "COM objects are only available on Windows");
             instr = testCase.connectToSlowStandIn(30);
-            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 2));
+            instr.RunScan(struct("StartFrequency_Hz", 1e6, "StopFrequency_Hz", 2e6, "NumPoints", 51));
 
             timer = tic();
             instr.CloseForTest();

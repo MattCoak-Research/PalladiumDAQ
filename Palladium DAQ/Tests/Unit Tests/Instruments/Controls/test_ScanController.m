@@ -29,6 +29,7 @@ classdef test_ScanController < matlab.unittest.TestCase
     methods (TestMethodSetup)
 
         function CreateControllerWithFakeViewAndInstrument(testCase)
+            TestHelpers.SilenceLogger(testCase);    %Some tests make the fake instrument fail, which the Controller warns about
             fixture = testCase.applyFixture(TestHelpers.DataFolderFixture);
             testCase.TempDir = string(fixture.Folder);
 

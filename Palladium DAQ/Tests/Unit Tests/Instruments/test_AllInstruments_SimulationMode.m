@@ -28,7 +28,7 @@ classdef test_AllInstruments_SimulationMode < matlab.unittest.TestCase
             testCase.addTeardown(@() testCase.disconnectIfConnected(instr));
 
             instr.Connection_Type = Palladium.Enums.ConnectionType.Debug;
-            instr.Connect();
+            evalc("instr.Connect()");     %Swallow the 'Connected to simulated...' message
             [headers, units] = instr.GetHeaders();
             dataRow = instr.Measure();
 
@@ -45,7 +45,7 @@ classdef test_AllInstruments_SimulationMode < matlab.unittest.TestCase
         function disconnectIfConnected(~, instr)
             %Teardown - a test skipped before connecting has nothing to disconnect
             if instr.IsConnected
-                instr.Disconnect();
+                evalc("instr.Disconnect()");
             end
         end
     end

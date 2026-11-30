@@ -64,7 +64,7 @@ classdef test_Logger < matlab.unittest.TestCase
             %now it is reported once, and messages still go elsewhere
             blocker = fullfile(testCase.LogDir, "blocker.txt");
             writelines("Not a folder", blocker);
-            gui = testCase.configure(CommandWindow="Info", LogFile="Debug", LogDir=fullfile(blocker, "Logs"), GUI="Warning");
+            gui = testCase.configureQuietly(CommandWindow="Info", LogFile="Debug", LogDir=fullfile(blocker, "Logs"), GUI="Warning");
 
             output = "";
             testCase.verifyWarningFree(@() logTwice());
@@ -82,10 +82,9 @@ classdef test_Logger < matlab.unittest.TestCase
             %A log file that can't be written (here the name is a folder) is
             %reported once, rather than messages being lost without trace
             mkdir(fullfile(testCase.LogDir, testCase.LogFileName));
-            gui = testCase.configure(CommandWindow="Off", LogFile="Debug", GUI="Warning");
+            gui = testCase.configureQuietly(CommandWindow="Off", LogFile="Debug", GUI="Warning");
 
-            Palladium.Logging.Logger.Log("Info", "one");
-            Palladium.Logging.Logger.Log("Info", "two");
+            evalc("Palladium.Logging.Logger.Log(""Info"", ""one""); Palladium.Logging.Logger.Log(""Info"", ""two"");");
 
             testCase.verifyEqual(nnz(contains(gui.Messages, "can't be written to the log file")), 1, join(gui.Messages, newline));
         end
@@ -144,7 +143,7 @@ classdef test_Logger < matlab.unittest.TestCase
             err = MException("Test:Unthrown", "never thrown");
 
             Palladium.Logging.Logger.TestDialogResponse("set", "Ignore");
-            [halt, suppress] = Palladium.Logging.Logger.HandleError("Testing", err, []);
+            [halt, suppress] = testCase.handleErrorQuietly(err);
             testCase.verifyFalse(halt);
             testCase.verifyFalse(suppress);
 
@@ -155,7 +154,7 @@ classdef test_Logger < matlab.unittest.TestCase
             testCase.verifyTrue(halt);
 
             function answer()
-                evalc("halt = Palladium.Logging.Logger.HandleError(""Testing"", err, [])");
+                halt = testCase.handleErrorQuietly(err);
             end
         end
 
@@ -167,11 +166,12 @@ classdef test_Logger < matlab.unittest.TestCase
             end
 
             Palladium.Logging.Logger.TestDialogResponse("set", "Stop Measurements");
-            testCase.verifyTrue(Palladium.Logging.Logger.HandleError("Testing", err, []));
+            halt = testCase.handleErrorQuietly(err);
+            testCase.verifyTrue(halt);
             testCase.verifyEqual(Palladium.Logging.Logger.TestDialogResponse("count"), 1);
 
             Palladium.Logging.Logger.TestDialogResponse("set", "Suppress Error");
-            [halt, suppress] = Palladium.Logging.Logger.HandleError("Testing", err, []);
+            [halt, suppress] = testCase.handleErrorQuietly(err);
             testCase.verifyFalse(halt);
             testCase.verifyTrue(suppress);
         end
@@ -203,6 +203,19 @@ classdef test_Logger < matlab.unittest.TestCase
 
     %% Methods (Private)
     methods (Access = private)
+        function gui = configureQuietly(testCase, varargin)
+            %configure, without the Logger's own messages (e.g. that a log file can't be written) in the test output
+            gui = [];
+            evalc("gui = testCase.configure(varargin{:});");
+        end
+
+        function [halt, suppress] = handleErrorQuietly(~, err)
+            %HandleError, without the report that is printed when a test answers the dialogue
+            halt = [];
+            suppress = [];
+            evalc("[halt, suppress] = Palladium.Logging.Logger.HandleError(""Testing"", err, []);");
+        end
+
         function gui = configure(testCase, Settings)
             %Set the Logger up as the Controller does. gui records what reaches the GUI
             arguments

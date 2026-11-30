@@ -9,7 +9,7 @@ classdef test_ComServerProcess < matlab.unittest.TestCase
         FakeObjectScript = strjoin([
             "Add-Type -Name Native -Namespace PalladiumTest -MemberDefinition '[DllImport(""user32.dll"", CharSet = CharSet.Unicode)] public static extern int MessageBoxTimeoutW(IntPtr hWnd, string text, string caption, uint type, ushort language, int milliseconds);'"
             "$o = New-Object PSObject"
-            "$o | Add-Member ScriptMethod AskYesNo { [PalladiumTest.Native]::MessageBoxTimeoutW([IntPtr]::Zero, 'Sure?', 'Question', 4, 0, 3000) }"
+            "$o | Add-Member ScriptMethod AskYesNo { [PalladiumTest.Native]::MessageBoxTimeoutW([IntPtr]::Zero, 'Sure?', 'Question', 4, 0, 1500) }"
             "$o | Add-Member ScriptMethod Echo { param($x) $x }"
             "$o | Add-Member ScriptMethod Add { param($a, $b) $a + $b }"
             "$o | Add-Member ScriptMethod Slow { param($s) Start-Sleep -Seconds $s; 'done' }"
@@ -105,7 +105,7 @@ classdef test_ComServerProcess < matlab.unittest.TestCase
             server = testCase.startServer();
 
             timer = tic();
-            server.CallDismissingDialogs("AskYesNo");     %The test's box answers itself after 3 s
+            server.CallDismissingDialogs("AskYesNo");     %The test's box answers itself after 1.5 s - it is only shown (after 0.7 s) because it can't be closed, which is what is being tested, so keep that short
 
             testCase.verifyLessThan(toc(timer), 20);
             testCase.verifyTrue(any(startsWith(server.DialogsDismissed, "STILL OPEN")), "Reported as still open");
