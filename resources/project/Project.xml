@@ -2134,6 +2134,13 @@
                                 </Category>
                             </Info>
                         </File>
+                        <File Location="SilenceLogger.m">
+                            <Info>
+                                <Category UUID="FileClassCategory">
+                                    <Label UUID="design"/>
+                                </Category>
+                            </Info>
+                        </File>
                     </File>
                 </File>
                 <File Location="Testing Data Files">

@@ -8,6 +8,15 @@ classdef test_HP8722ES < matlab.unittest.TestCase
     methods (TestClassSetup)
         function pathSetup(testCase)
             testCase.applyFixture(matlab.unittest.fixtures.PathFixture(fullfile(fileparts(mfilename("fullpath")), "..", "data", "Instrument Testing")));
+            testCase.applyFixture(matlab.unittest.fixtures.PathFixture(fullfile(fileparts(mfilename("fullpath")), "..", "..", "Helpers")));    %TestHelpers
+        end
+    end
+
+    %% Methods (TestMethodSetup)
+    methods (TestMethodSetup)
+        function silenceTheLogger(testCase)
+            %The driver warns when the fake analyser does not report the number of points asked for, which some tests do on purpose or incidentally
+            TestHelpers.SilenceLogger(testCase);
         end
     end
 

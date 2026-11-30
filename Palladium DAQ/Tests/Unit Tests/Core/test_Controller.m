@@ -32,13 +32,13 @@ classdef test_Controller < matlab.unittest.TestCase
 
         %% CreateFolderOrFallBack (private)
         function ExistingFolderIsUsed(testCase)
-            folder = testCase.verifyWarningFree(@() Palladium.Core.Controller.CreateFolderOrFallBack([testCase.TempDir, testCase.uncreatable()], "test"));
+            folder = testCase.verifyWarningFree(@() testCase.createFolderQuietly([testCase.TempDir, testCase.uncreatable()]));
             testCase.verifyEqual(folder, testCase.TempDir);
         end
 
         function MissingFolderIsCreated(testCase)
             missing = fullfile(testCase.TempDir, "New", "Folder");
-            folder = testCase.verifyWarningFree(@() Palladium.Core.Controller.CreateFolderOrFallBack([missing, testCase.TempDir], "test"));
+            folder = testCase.verifyWarningFree(@() testCase.createFolderQuietly([missing, testCase.TempDir]));
             testCase.verifyEqual(folder, missing);
             testCase.verifyTrue(isfolder(missing));
         end
@@ -46,14 +46,14 @@ classdef test_Controller < matlab.unittest.TestCase
         function UncreatableFolderFallsBack(testCase)
             %The first fallback that can be made is used - created if need be - with a warning
             fallback = fullfile(testCase.TempDir, "Fallback");
-            folder = testCase.verifyWarning(@() Palladium.Core.Controller.CreateFolderOrFallBack([testCase.uncreatable(), testCase.uncreatable("Other"), fallback, testCase.TempDir], "test"), ...
+            folder = testCase.verifyWarning(@() testCase.createFolderQuietly([testCase.uncreatable(), testCase.uncreatable("Other"), fallback, testCase.TempDir]), ...
                 "LoadSettingsWarning:FolderCreationFailed");
             testCase.verifyEqual(folder, fallback);
             testCase.verifyTrue(isfolder(fallback));
         end
 
         function NoCreatableFolderErrors(testCase)
-            testCase.verifyError(@() Palladium.Core.Controller.CreateFolderOrFallBack([testCase.uncreatable(), testCase.uncreatable("Other")], "test"), ...
+            testCase.verifyError(@() testCase.createFolderQuietly([testCase.uncreatable(), testCase.uncreatable("Other")]), ...
                 "LoadSettingsError:FolderCreationFailed");
         end
 
@@ -81,6 +81,12 @@ classdef test_Controller < matlab.unittest.TestCase
 
     %% Methods (Private)
     methods (Access = private)
+        function folder = createFolderQuietly(~, folders)
+            %CreateFolderOrFallBack, without its "[INFO] ... creating it" message in the test output
+            folder = [];
+            evalc("folder = Palladium.Core.Controller.CreateFolderOrFallBack(folders, ""test"");");
+        end
+
         function folder = uncreatable(testCase, name)
             %A folder "inside" a file, which no OS can create
             arguments

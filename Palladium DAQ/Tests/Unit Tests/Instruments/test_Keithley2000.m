@@ -67,7 +67,7 @@ classdef test_Keithley2000 < matlab.unittest.TestCase
         % Measure() test
         function testMeasureReturnsDataRow(testCase)
             testCase.instrument.Connection_Type = Palladium.Enums.ConnectionType.Debug; % Simulate mode
-            testCase.instrument.Connect();
+            evalc("testCase.instrument.Connect()");     %Swallow the "Connected to simulated..." message
 
             dataRow = testCase.instrument.Measure();
             testCase.verifySize(dataRow, [1, 1]);
@@ -87,7 +87,7 @@ classdef test_Keithley2000 < matlab.unittest.TestCase
             % In Debug mode there is no instrument to read the function
             % from, so the constructor's default mode is kept
             testCase.instrument.Connection_Type = Palladium.Enums.ConnectionType.Debug;
-            testCase.instrument.Connect();
+            evalc("testCase.instrument.Connect()");     %Swallow the "Connected to simulated..." message
             testCase.verifyEqual(string(testCase.instrument.MeasMode), "Resistance");
             testCase.verifyEqual(testCase.instrument.MeasUnit, "Ω");
         end

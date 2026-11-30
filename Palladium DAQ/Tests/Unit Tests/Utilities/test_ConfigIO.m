@@ -128,7 +128,7 @@ classdef test_ConfigIO < matlab.unittest.TestCase
             testCase.ConfigIOInstance.SaveDefaultConfig(fullfile(appDir, "Config.json"));
             newPath = fullfile(testCase.TestConfigDir_2, "Config.json");
 
-            testCase.ConfigIOInstance.CopyLegacyConfig(newPath, appDir);
+            evalc("testCase.ConfigIOInstance.CopyLegacyConfig(newPath, appDir);");     %Swallow the "Copied Config file" message
             testCase.verifyTrue(isfile(newPath));
             testCase.verifyEqual(fileread(newPath), fileread(fullfile(appDir, "Config.json")));
         end

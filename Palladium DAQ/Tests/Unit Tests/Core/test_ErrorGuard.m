@@ -3,6 +3,13 @@ classdef test_ErrorGuard < matlab.unittest.TestCase
     % event listeners must reach the Controller's error handling, rather
     % than MATLAB turning them into warnings.
 
+    %% Methods (TestClassSetup)
+    methods (TestClassSetup)
+        function pathSetup(testCase)
+            testCase.applyFixture(matlab.unittest.fixtures.PathFixture(fullfile(fileparts(mfilename("fullpath")), "..", "..", "Helpers")));    %TestHelpers
+        end
+    end
+
     %% Methods (TestMethodSetup)
     methods (TestMethodSetup)
         function noDefaultController(testCase)
@@ -13,6 +20,7 @@ classdef test_ErrorGuard < matlab.unittest.TestCase
             %WithoutControllerFallsBackToLogger). Put back afterwards
             previous = Palladium.Core.ErrorGuard.DefaultController();
             Palladium.Core.ErrorGuard.DefaultController([]);
+            TestHelpers.SilenceLogger(testCase);    %The errors these tests cause are logged, which is not of interest
             testCase.addTeardown(@() Palladium.Core.ErrorGuard.DefaultController(previous));
         end
     end
