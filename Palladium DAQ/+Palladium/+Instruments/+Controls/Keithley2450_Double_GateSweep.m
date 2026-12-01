@@ -182,6 +182,37 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             this.RegisterEventListener(ltr);
         end
 
+        function description = DescribeInstrumentsAfterStop(this)
+            %What each instrument had done when its loop was stopped, to say
+            %why a sweep that did not finish stopped: how many readings
+            %each buffer holds, and any errors the instrument logged (e.g.
+            %one that ended its script). Call after AbortInstruments - an
+            %instrument can't be queried while its script runs. Never
+            %errors: anything that can't be read is said so
+            description = "";
+            if this.Instrument.SimulationMode; return; end
+
+            roles = ["Main", "Gate"];
+            instrs = {this.Instrument, this.SecondInstrument};
+            buffers = ["measBuffer", "gateBuffer"];
+            for k = 1:2
+                try
+                    numReadings = instrs{k}.QueryString("print(" + buffers(k) + ".n)");
+                    text = roles(k) + " (" + instrs{k}.Name + ") " + buffers(k) + " holds " + strtrim(string(numReadings)) + " readings";
+                    errors = instrs{k}.GetErrors();
+                    if isempty(errors)
+                        text = text + ", no instrument errors logged";
+                    else
+                        text = text + ", instrument errors: " + strjoin(arrayfun(@(e) string(e.Code) + " " + string(e.Message), errors), "; ");
+                    end
+                catch err
+                    text = roles(k) + ": could not read its state (" + err.message + ")";
+                end
+                description = description + text + newline;
+            end
+            description = strtrim(description);
+        end
+
         function hdrs = GetHeaderNames(this)
             %Column names, in the order the columns are written in
             %OnDoubleGateSweepComplete
@@ -390,6 +421,12 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             %part-way through
             this.ValidateSweepSettings();
 
+            %The instruments' source and measure modes as they are now, for the
+            %data file's metadata (they may have been changed since the
+            %Palladium instruments last read them, e.g. by the last sweep)
+            this.Instrument.RefreshModes();
+            this.SecondInstrument.RefreshModes();
+
             %Create data writer if a data file is being written. The file
             %location comes from the app's file settings, which the
             %Controller copies onto each Instrument when measurements
@@ -416,9 +453,14 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
                 pulseState = "STATE_HIGH";
             end
 
-            this.Log("Configuring Main (bias/measure) and Gate (pulse) SMUs...");
+            this.Log("Configuring Main (bias/measure) and Gate (pulse) SMUs - Main mode " + this.MainMode + "...");
             this.ConfigureMainInstrument(numMeasurements);
             this.ConfigureSecondInstrument(numMeasurements, idleState);
+
+            %Both are now in the sweep's modes, so tell the instruments - their
+            %own measurement ticks, and any metadata, then ask for the right things
+            this.Instrument.RefreshModes();
+            this.SecondInstrument.RefreshModes();
 
             loopMain = Palladium.Instruments.Controls.Keithley2450_Double_GateSweep.CollapseScriptToOneLine(this.BuildLoop2450_Meas_Script(numMeasurements, idleState, pulseState));
             loopGate = Palladium.Instruments.Controls.Keithley2450_Double_GateSweep.CollapseScriptToOneLine(this.BuildLoop2450_Gate_Script(idleState, pulseState));
@@ -813,6 +855,7 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             this.LastRunAborted = true;
             this.TimeElapsed_s = toc(this.timerVal);
             this.Log("Double gate sweep aborted after " + num2str(this.TimeElapsed_s, 3) + " s - both instruments stopped, outputs off. No data saved.");
+            this.Log("State when stopped: " + newline + this.DescribeInstrumentsAfterStop());
 
             if this.FileSettings.SaveSweepFile && ~isempty(this.DataWriter)
                 this.DataWriter.InsertMetadataLines("Sweep aborted by user after " + num2str(this.TimeElapsed_s, 3) + " s - no data.");
@@ -1011,8 +1054,16 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
                 if toc(waitTimer) > maxWait_s
                     this.Running = false;
                     this.AbortInstruments();
-                    error("Keithley2450_Double_GateSweep:DoneTimeout", "%s", "Double Gate Sweep: no DONE from " + instr.Name + " after " + num2str(round(toc(waitTimer))) + ...
-                        " s - both instruments have been aborted and their outputs turned off.");
+                    state = this.DescribeInstrumentsAfterStop();
+                    message = "Double Gate Sweep: no DONE from " + instr.Name + " after " + num2str(round(toc(waitTimer))) + ...
+                        " s - both instruments have been aborted and their outputs turned off.";
+
+                    %Say so in the data file, as an aborted sweep does - it has no data, and
+                    %otherwise nothing in it says why
+                    if this.FileSettings.SaveSweepFile && ~isempty(this.DataWriter)
+                        this.DataWriter.InsertMetadataLines(message + " " + strjoin(splitlines(state), " | ") + " - no data.");
+                    end
+                    error("Keithley2450_Double_GateSweep:DoneTimeout", "%s", message + newline + state);
                 end
                 pause(this.PollInterval_s);
             end

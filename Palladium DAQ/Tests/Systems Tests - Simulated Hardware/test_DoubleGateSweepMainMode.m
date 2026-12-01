@@ -160,6 +160,31 @@ classdef test_DoubleGateSweepMainMode < matlab.unittest.TestCase
             testCase.verifyFalse(isfield(data, "Voltage_V") || isfield(data, "Bias_Current_A"));
         end
 
+        function StateAfterAStoppedSweepIsDescribedTest(testCase)
+            %When a sweep is stopped before it finishes, the buffers' readings and the instruments' errors say why
+            testCase.applyFixture(matlab.unittest.fixtures.PathFixture(fullfile(fileparts(mfilename("fullpath")), "..", "Unit Tests", "data", "Instrument Testing")));
+            main = InstrumentTestingInstruments.RecordingKeithley2450();
+            gate = InstrumentTestingInstruments.RecordingKeithley2450();
+            mainConnection = InstrumentTestingInstruments.FakeDeviceHandle();
+            mainConnection.QueryResponses("print(measBuffer.n)") = "0";
+            mainConnection.QueryResponses("print(eventlog.getcount(eventlog.SEV_ERROR))") = "1";
+            mainConnection.QueryResponses("print(eventlog.next(eventlog.SEV_ERROR))") = sprintf("5078	Cannot make measurements	2	0	0	0");
+            gateConnection = InstrumentTestingInstruments.FakeDeviceHandle();
+            gateConnection.QueryResponses("print(gateBuffer.n)") = "801";
+            gateConnection.QueryResponses("print(eventlog.getcount(eventlog.SEV_ERROR))") = "0";
+            main.SetDeviceHandleForTest(mainConnection);
+            gate.SetDeviceHandleForTest(gateConnection);
+            main.Language = main.LanguageType("TSP");
+            gate.Language = gate.LanguageType("TSP");
+            gs = Palladium.Instruments.Controls.Keithley2450_Double_GateSweep(Instrument=main, SecondInstrument=gate);
+
+            description = gs.DescribeInstrumentsAfterStop();
+
+            testCase.verifySubstring(description, "measBuffer holds 0 readings");
+            testCase.verifySubstring(description, "5078 Cannot make measurements");
+            testCase.verifySubstring(description, "gateBuffer holds 801 readings, no instrument errors logged");
+        end
+
         function VoltageModeCommandsUnchangedTest(testCase)
             %The default mode sends the commands it always has, in the
             %same order

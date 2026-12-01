@@ -61,6 +61,7 @@ classdef Keithley2450 < Palladium.Core.Instrument
 
     %% Properties (Private)
     properties(Access = private)
+        SkippingReadings = false;                               %True while Measure is not reading because the output is off in 4-wire or Ohms mode, so that it is said once
         MeasFunction;                                           %Underlying SCPI measure function (CURR, VOLT or RES), set when connecting in SCPI - e.g. VOLT for a voltage measured in Ohms (MeasMode Resistance)
     end
 
@@ -739,7 +740,13 @@ classdef Keithley2450 < Palladium.Core.Instrument
                     %Returns "reading<TAB>source<TAB>sourcestatus<TAB>errorcount".
                     %defbuffer1 is a continuous (ring) buffer, so the newest
                     %entry is at endindex - n stops increasing once it wraps
-                    data = this.QueryString("local r = smu.measure.read() print(r, defbuffer1.sourcevalues[defbuffer1.endindex], defbuffer1.sourcestatuses[defbuffer1.endindex], eventlog.getcount(eventlog.SEV_ERROR))");
+                    %With the output off, the instrument can't read in 4-wire mode or
+                    %in Ohms (error 5078), so then no read is attempted - it prints
+                    %SKIPPED in place of the reading, instead of making an error
+                    %every tick (e.g. after a sweep Control turned the output off)
+                    data = this.QueryString("local blocked = smu.source.output == smu.OFF and (smu.measure.sense == smu.SENSE_4WIRE or smu.measure.unit == smu.UNIT_OHM) " + ...
+                        "if blocked then print('SKIPPED', 0, 0, eventlog.getcount(eventlog.SEV_ERROR)) else " + ...
+                        "local r = smu.measure.read() print(r, defbuffer1.sourcevalues[defbuffer1.endindex], defbuffer1.sourcestatuses[defbuffer1.endindex], eventlog.getcount(eventlog.SEV_ERROR)) end");
                 otherwise
                     error("Keithley2450:UnsupportedLanguage", "%s", "Unsupported language type " + string(this.Language));
             end
@@ -756,6 +763,19 @@ classdef Keithley2450 < Palladium.Core.Instrument
                     Palladium.Logging.Logger.Log("Warning", this.Name + " reported instrument error " + errors(i).Code + ": " + errors(i).Message);
                 end
             end
+
+            %No read was attempted with the output off in 4-wire or Ohms mode
+            %(TSP only): not an error - there is just nothing to measure, so
+            %the reading is NaN. Said once when it starts, not every tick
+            if parts(1) == "SKIPPED"
+                if ~this.SkippingReadings
+                    Palladium.Logging.Logger.Log("Info", this.Name + ": output is off, which a 4-wire or Ohms measurement needs - not reading until it is turned on.");
+                    this.SkippingReadings = true;
+                end
+                dataRow = [NaN, NaN, 0];
+                return;
+            end
+            this.SkippingReadings = false;
 
             %A failed read (e.g. output off in resistance/4-wire mode)
             %returns no data in SCPI, leaving only the error count, while in
@@ -781,6 +801,17 @@ classdef Keithley2450 < Palladium.Core.Instrument
             %(1 or 0) as a data column
             complianceLimited = bitand(values(3), 32) ~= 0;
             dataRow = [dataRow, complianceLimited];
+        end
+
+        function RefreshModes(this)
+            %Read the source and measure functions from the instrument again, and keep them as SourceMode and MeasMode.
+            %They are read once when connecting, and go out of date if something else (e.g. the Double Gate Sweep Control, which
+            %resets the instrument into its own mode) changes them - then the compliance level is asked for the wrong function (error 5083)
+            %and the settings in data file metadata are wrong. Does nothing in simulation mode, where there is no instrument to ask
+
+            if this.SimulationMode; return; end
+            this.SourceMode = this.GetSourceMode();
+            this.MeasMode = this.GetMeasurementMode();
         end
 
         function Reset(this)
