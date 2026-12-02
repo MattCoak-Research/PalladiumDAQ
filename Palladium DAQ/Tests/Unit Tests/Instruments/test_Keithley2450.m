@@ -66,6 +66,55 @@ classdef test_Keithley2450 < matlab.unittest.TestCase
             testCase.verifyEqual(limit, 210);
         end
 
+        function MeasureWithOutputOffIn4WireIsNaNWithoutAnErrorTest(testCase)
+            %The instrument can't read with the output off in 4-wire or Ohms mode, so the query asks it not to try (it prints SKIPPED) - once a sweep Control had turned the output off, every tick used to make an error
+            instr = InstrumentTestingInstruments.RecordingKeithley2450();
+            instr.Language = instr.LanguageType("TSP");
+            connection = InstrumentTestingInstruments.FakeDeviceHandle();
+            connection.QueryResponse = sprintf("SKIPPED	0	0	0");
+            instr.SetDeviceHandleForTest(connection);
+
+            evalc("dataRow = instr.Measure();");
+
+            testCase.verifyEqual(dataRow, [NaN, NaN, 0]);
+            testCase.verifySubstring(connection.QueriedCommands(end), "smu.source.output == smu.OFF", "The check is made on the instrument");
+
+            %Reading again once the output is on
+            connection.QueryResponse = sprintf("1.5e-5	2	0	0");
+            testCase.verifyEqual(instr.Measure(), [1.5e-5, 2, 0]);
+        end
+
+        function MeasureSaysOnceThatReadingIsSkippedTest(testCase)
+            instr = InstrumentTestingInstruments.RecordingKeithley2450();
+            instr.Language = instr.LanguageType("TSP");
+            connection = InstrumentTestingInstruments.FakeDeviceHandle();
+            connection.QueryResponse = sprintf("SKIPPED	0	0	0");
+            instr.SetDeviceHandleForTest(connection);
+            Palladium.Logging.Logger.ResetForTest();
+            testCase.addTeardown(@() Palladium.Logging.Logger.ResetForTest());
+
+            output = evalc("instr.Measure(); instr.Measure(); instr.Measure();");
+
+            testCase.verifyEqual(count(output, "output is off"), 1);
+        end
+
+        function RefreshModesReadsTheInstrumentAgainTest(testCase)
+            %The modes are read when connecting, and went out of date when a sweep Control changed them - so the compliance level was asked for the wrong function
+            instr = InstrumentTestingInstruments.RecordingKeithley2450();
+            instr.Language = instr.LanguageType("TSP");
+            instr.SetSourceModeForTest("Voltage");
+            connection = InstrumentTestingInstruments.FakeDeviceHandle();
+            connection.QueryResponses("print(smu.source.func)") = "smu.FUNC_DC_CURRENT";
+            connection.QueryResponses("print(smu.measure.func)") = "smu.FUNC_DC_VOLTAGE";
+            connection.QueryResponses("print(smu.measure.unit)") = "smu.UNIT_VOLT";
+            instr.SetDeviceHandleForTest(connection);
+
+            instr.RefreshModes();
+
+            testCase.verifyEqual(instr.SourceMode, instr.SourceType("Current"));
+            testCase.verifyEqual(instr.MeasMode, instr.MeasType("Voltage"));
+        end
+
         function DefaultVISAAddressIsAPatternTest(testCase)
             %Not one particular instrument's address, as it was
             instr = Palladium.Instruments.Keithley2450();
