@@ -18,13 +18,20 @@ classdef MercuryIPS < Palladium.Core.Instrument
     %status, switch heater, target and ramp rate are only settable on a
     %group.
     %
-    %Ethernet (port 7020, always), GPIB, RS-232 and USB (a virtual serial
-    %port, 115200 baud, 8 data bits, 1 stop bit) are supported, all with
-    %LF terminators.
+    %Ethernet (port 7020, always), GPIB (SCPI uses secondary address 1,
+    %which the driver sets), RS-232 and USB (a virtual serial port, 115200
+    %baud, 8 data bits, 1 stop bit) are supported, all with LF terminators.
     %
     %It has the same public methods as `Mercury120_IPS` (GetField,
     %SetTargetField, SetState_Hold, and so on), so either can drive the
     %Magnet Control and Sweep Control tabs.
+
+    %% Properties (Constant, Private)
+    properties(Constant, Access = private)
+        %Decimal places the supply keeps for each setting, from the manual's legacy command section (12.5.3: target current and current ramp rate 4, target field and field ramp rate 5). The SCPI section gives no precision, so the same is assumed
+        CurrentDecimals = 4;
+        FieldDecimals = 5;
+    end
 
     %% Properties (Public)
     properties(Access = public)
@@ -56,6 +63,12 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %port's baud rate is set on the instrument
             this.ConnectionSettings.Port = 7020;
             this.ConnectionSettings.GPIB_Terminators = ["LF" "LF"];
+
+            %SCPI commands over GPIB go to secondary address 1 (manual
+            %section on the GPIB address setting - always 1, and the
+            %application must set it). The primary address alone is for the
+            %legacy command set
+            this.ConnectionSettings.GPIB_SecondaryAddress = 1;
             this.ConnectionSettings.SerialSettings.BaudRate = 115200;
             this.ConnectionSettings.SerialSettings.StopBits = 1;
             this.ConnectionSettings.SerialSettings.Terminator = "LF";
@@ -468,8 +481,9 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 return;
             end
 
+            currentRampRate_Amin = round(currentRampRate_Amin, this.CurrentDecimals);
             achievedRate = this.SetPSUValue(this.AxisAddress, "SIG:RCST", currentRampRate_Amin);
-            assert(achievedRate == currentRampRate_Amin, "MercuryIPS:RampRateNotSet", "%s", "Failed to set magnet current ramp rate on " + this.Name + ". Requested " + num2str(currentRampRate_Amin) + " A/min, achieved " + num2str(achievedRate) + " A/min.");
+            assert(abs(achievedRate - currentRampRate_Amin) <= 10^-this.CurrentDecimals, "MercuryIPS:RampRateNotSet", "%s", "Failed to set magnet current ramp rate on " + this.Name + ". Requested " + num2str(currentRampRate_Amin) + " A/min, achieved " + num2str(achievedRate) + " A/min.");
         end
 
         function SetFieldRampRate_TeslaMin(this, fieldRampRate_Tmin)
@@ -489,8 +503,9 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 return;
             end
 
+            fieldRampRate_Tmin = round(fieldRampRate_Tmin, this.FieldDecimals);
             achievedRate = this.SetPSUValue(this.AxisAddress, "SIG:RFST", fieldRampRate_Tmin);
-            assert(achievedRate == fieldRampRate_Tmin, "MercuryIPS:RampRateNotSet", "%s", "Failed to set magnet field ramp rate on " + this.Name + ". Requested " + num2str(fieldRampRate_Tmin) + " T/min, achieved " + num2str(achievedRate) + " T/min.");
+            assert(abs(achievedRate - fieldRampRate_Tmin) <= 10^-this.FieldDecimals, "MercuryIPS:RampRateNotSet", "%s", "Failed to set magnet field ramp rate on " + this.Name + ". Requested " + num2str(fieldRampRate_Tmin) + " T/min, achieved " + num2str(achievedRate) + " T/min.");
         end
 
         function SetRampingToTarget(this, target, rate, ~)
@@ -617,8 +632,9 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 return;
             end
 
+            current_A = round(current_A, this.CurrentDecimals);
             achievedSetPt = this.SetPSUValue(this.AxisAddress, "SIG:CSET", current_A);
-            assert(achievedSetPt == current_A, "MercuryIPS:SetPointNotSet", "%s", "Failed to set magnet set point on " + this.Name + ". Requested " + num2str(current_A) + " A, achieved " + num2str(achievedSetPt) + " A.");
+            assert(abs(achievedSetPt - current_A) <= 10^-this.CurrentDecimals, "MercuryIPS:SetPointNotSet", "%s", "Failed to set magnet set point on " + this.Name + ". Requested " + num2str(current_A) + " A, achieved " + num2str(achievedSetPt) + " A.");
         end
 
         function SetTargetField(this, field_T)
@@ -639,8 +655,9 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 return;
             end
 
+            field_T = round(field_T, this.FieldDecimals);
             achievedSetPt = this.SetPSUValue(this.AxisAddress, "SIG:FSET", field_T);
-            assert(achievedSetPt == field_T, "MercuryIPS:SetPointNotSet", "%s", "Failed to set magnet set point on " + this.Name + ". Requested " + num2str(field_T) + " T, achieved " + num2str(achievedSetPt) + " T.");
+            assert(abs(achievedSetPt - field_T) <= 10^-this.FieldDecimals, "MercuryIPS:SetPointNotSet", "%s", "Failed to set magnet set point on " + this.Name + ". Requested " + num2str(field_T) + " T, achieved " + num2str(achievedSetPt) + " T.");
         end
 
         function resultString = SetValue(this, command)
@@ -762,14 +779,7 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %Outputs:
             %   value - the value, scaled by its SI prefix
 
-            tokens = strsplit(char(responseString), ":");
-
-            if ~isempty(tokens) && any(strcmpi(tokens{end}, ["VALID", "INVALID"]))
-                if strcmpi(tokens{end}, "INVALID")
-                    error("MercuryIPS:InvalidResponse", "%s", "MercuryiPS returned INVALID for command response: " + string(responseString));
-                end
-                tokens(end) = [];
-            end
+            tokens = this.StripAndCheckStatusToken(strsplit(char(responseString), ":"), responseString);
 
             lastToken = tokens{end};
 
@@ -810,7 +820,7 @@ classdef MercuryIPS < Palladium.Core.Instrument
             value = str2double(parts{1}) * this.GetSIPrefixMultiplier(strtrim(parts{2}));
         end
 
-        function strVal = ParseStringResponse(~, responseString)
+        function strVal = ParseStringResponse(this, responseString)
             %Parse a STAT:...:<value> reply whose value is text, e.g. ON/OFF or HOLD/RTOS/RTOZ/CLMP.
             %Errors on an INVALID reply
             %
@@ -820,14 +830,7 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %Outputs:
             %   strVal - the value
 
-            tokens = strsplit(char(responseString), ":");
-
-            if ~isempty(tokens) && any(strcmpi(tokens{end}, ["VALID", "INVALID"]))
-                if strcmpi(tokens{end}, "INVALID")
-                    error("MercuryIPS:InvalidResponse", "%s", "MercuryiPS returned INVALID for command response: " + string(responseString));
-                end
-                tokens(end) = [];
-            end
+            tokens = this.StripAndCheckStatusToken(strsplit(char(responseString), ":"), responseString);
 
             strVal = string(tokens{end});
         end
@@ -886,6 +889,36 @@ classdef MercuryIPS < Palladium.Core.Instrument
             commandStr = "DEV:" + string(uid) + ":PSU:" + string(noun) + ":" + Palladium.Core.Instrument.NumberToCommandString(value);
             responseString = this.SetValue(commandStr);
             confirmedValue = this.ParseSignalResponse(responseString);
+        end
+
+        function tokens = StripAndCheckStatusToken(~, tokens, originalResponse)
+            %Remove a trailing VALID from a split reply, or raise an error for an invalid-command reply.
+            %The invalid replies are INVALID, NOT_FOUND, N/A and DENIED, as for
+            %the MercuryITC
+            %
+            %Inputs:
+            %   tokens           - the reply, split at its colons
+            %   originalResponse - the whole reply, for error messages
+            %
+            %Outputs:
+            %   tokens - the tokens without VALID
+
+            if isempty(tokens)
+                return;
+            end
+
+            switch(upper(string(tokens{end})))
+                case "VALID"
+                    tokens(end) = [];
+                case "INVALID"
+                    error("MercuryIPS:InvalidResponse", "%s", "MercuryiPS returned INVALID for command response: " + string(originalResponse));
+                case "NOT_FOUND"
+                    error("MercuryIPS:DeviceUIDNotFound", "%s", "MercuryiPS device UID not found (NOT_FOUND) - check AxisAddress against GetDeviceCatalog: " + string(originalResponse));
+                case "N/A"
+                    error("MercuryIPS:FunctionNotApplicable", "%s", "MercuryiPS - function does not apply to this device (N/A), e.g. a group-only command sent to a board: " + string(originalResponse));
+                case "DENIED"
+                    error("MercuryIPS:PermissionDenied", "%s", "MercuryiPS denied permission to change this parameter (DENIED): " + string(originalResponse));
+            end
         end
 
     end
