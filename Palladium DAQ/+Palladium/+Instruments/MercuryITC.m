@@ -36,14 +36,22 @@ classdef MercuryITC < Palladium.Core.Instrument
     properties(Access = public, SetObservable)
         Name = "MercuryITC";                                    %Instrument name, used as the prefix of its data column headers
         Connection_Type = Palladium.Enums.ConnectionType.Ethernet;  %Type of connection to use to communicate with the instrument. Debug allows testing without a physical instrument.
-        Channel_1_Name (1,1) string = "Default";                %Device address logged in column 1, e.g. "DEV:MB1.T1:TEMP". "Default" is filled from the device catalogue when connecting.
+        Channel_1_Name (1,1) string = "Default";                %Device address logged in column 1, e.g. "DEV:MB1.T1:TEMP". "Default" is filled from the device catalogue when connecting. This must be a real address - to label a column, use Channel_1_Alias.
+        Channel_1_Alias (1,1) string = "";                      %Optional label for column 1, used in its data column header in place of the device address. Blank for none.
         Channel_2_Name (1,1) string = "Default";                %Device address logged in column 2, or "Default" to fill it from the device catalogue
+        Channel_2_Alias (1,1) string = "";                      %Optional label for column 2, used in its data column header in place of the device address. Blank for none.
         Channel_3_Name (1,1) string = "Default";                %Device address logged in column 3, or "Default" to fill it from the device catalogue
+        Channel_3_Alias (1,1) string = "";                      %Optional label for column 3, used in its data column header in place of the device address. Blank for none.
         Channel_4_Name (1,1) string = "Default";                %Device address logged in column 4, or "Default" to fill it from the device catalogue
+        Channel_4_Alias (1,1) string = "";                      %Optional label for column 4, used in its data column header in place of the device address. Blank for none.
         Channel_5_Name (1,1) string = "Default";                %Device address logged in column 5, or "Default" to fill it from the device catalogue
+        Channel_5_Alias (1,1) string = "";                      %Optional label for column 5, used in its data column header in place of the device address. Blank for none.
         Channel_6_Name (1,1) string = "Default";                %Device address logged in column 6, or "Default" to fill it from the device catalogue
+        Channel_6_Alias (1,1) string = "";                      %Optional label for column 6, used in its data column header in place of the device address. Blank for none.
         Channel_7_Name (1,1) string = "Default";                %Device address logged in column 7, or "Default" to fill it from the device catalogue
+        Channel_7_Alias (1,1) string = "";                      %Optional label for column 7, used in its data column header in place of the device address. Blank for none.
         Channel_8_Name (1,1) string = "Default";                %Device address logged in column 8, or "Default" to fill it from the device catalogue
+        Channel_8_Alias (1,1) string = "";                      %Optional label for column 8, used in its data column header in place of the device address. Blank for none.
     end
 
     %% Properties (Private)
@@ -191,6 +199,7 @@ classdef MercuryITC < Palladium.Core.Instrument
             deviceSegments = strsplit(catalogString, ":DEV:");
             deviceSegments(1) = [];
             deviceAddresses = "DEV:" + string(deviceSegments);
+            this.DeviceCatalogue = deviceAddresses;
 
             for channelIndex = 1:this.NumChannels
                 propName = "Channel_" + string(channelIndex) + "_Name";
@@ -203,10 +212,11 @@ classdef MercuryITC < Palladium.Core.Instrument
         function [Headers, Units] = GetHeaders(this)
             %Data column headers and units for the values returned by Measure.
             %One column per catalogued device, up to 8, named after its
-            %Channel_n_Name
+            %Channel_n_Alias if that is set, otherwise its Channel_n_Name
+            %(the device address). The units always come from the address
             %
             %Outputs:
-            %   Headers - e.g. "MercuryITC - DEV:MB1.T1:TEMP"
+            %   Headers - e.g. "MercuryITC - DEV:MB1.T1:TEMP", or "MercuryITC - Sample temperature" with an alias
             %   Units   - matching units, from the device type: "K", "W", "%" or "mbar"
 
             if isempty(this.DeviceCatalogue)
@@ -214,11 +224,16 @@ classdef MercuryITC < Palladium.Core.Instrument
             end
 
             addresses = this.GetChannelAddresses();
-            Headers = this.Name + " - " + addresses;
+            labels = addresses;
             Units = strings(1, numel(addresses));
             for i = 1:numel(addresses)
+                alias = strip(this.("Channel_" + string(i) + "_Alias"));
+                if alias ~= ""
+                    labels(i) = alias;
+                end
                 Units(i) = this.GuessUnitFromDeviceAddress(addresses(i));
             end
+            Headers = this.Name + " - " + labels;
         end
 
         function idnString = GetIDN(this)

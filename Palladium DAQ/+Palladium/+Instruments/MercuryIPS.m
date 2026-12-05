@@ -18,13 +18,20 @@ classdef MercuryIPS < Palladium.Core.Instrument
     %status, switch heater, target and ramp rate are only settable on a
     %group.
     %
-    %Ethernet (port 7020, always), GPIB, RS-232 and USB (a virtual serial
-    %port, 115200 baud, 8 data bits, 1 stop bit) are supported, all with
-    %LF terminators.
+    %Ethernet (port 7020, always), GPIB (SCPI uses secondary address 1,
+    %which the driver sets), RS-232 and USB (a virtual serial port, 115200
+    %baud, 8 data bits, 1 stop bit) are supported, all with LF terminators.
     %
     %It has the same public methods as `Mercury120_IPS` (GetField,
     %SetTargetField, SetState_Hold, and so on), so either can drive the
     %Magnet Control and Sweep Control tabs.
+
+    %% Properties (Constant, Private)
+    properties(Constant, Access = private)
+        %Decimal places the supply keeps for each setting, from the manual's legacy command section (12.5.3: target current and current ramp rate 4, target field and field ramp rate 5). The SCPI section gives no precision, so the same is assumed
+        CurrentDecimals = 4;
+        FieldDecimals = 5;
+    end
 
     %% Properties (Public)
     properties(Access = public)
@@ -41,6 +48,14 @@ classdef MercuryIPS < Palladium.Core.Instrument
         AxisAddress {mustBeTextScalar} = "GRPZ";
 
         FieldLimits_T (1,2) double = [-16 16];                  %Lowest and highest target field allowed in the Sweep Control, in T
+
+        %Optional extra data columns, after the field and current. They are off by default, as an instrument without the board gives an error on every reading
+        LogHeliumLevel (1,1) logical = false;                   %true: also record the helium level (%), read from the level meter board LevelMeterUID
+        LogNitrogenLevel (1,1) logical = false;                 %true: also record the nitrogen level (%), read from the level meter board LevelMeterUID
+        LogTemperature (1,1) logical = false;                   %true: also record the temperature (K), read from the temperature sensor TemperatureUID
+
+        LevelMeterUID {mustBeTextScalar} = "DB1.L1";            %UID of the level meter board, e.g. "DB1.L1". GetDeviceCatalog lists them (type LVL)
+        TemperatureUID {mustBeTextScalar} = "MB1.T1";           %UID of the temperature sensor, e.g. "MB1.T1" (motherboard) or "DB4.T1". GetDeviceCatalog lists them (type TEMP)
     end
 
     %% Constructor
@@ -56,6 +71,12 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %port's baud rate is set on the instrument
             this.ConnectionSettings.Port = 7020;
             this.ConnectionSettings.GPIB_Terminators = ["LF" "LF"];
+
+            %SCPI commands over GPIB go to secondary address 1 (manual
+            %section on the GPIB address setting - always 1, and the
+            %application must set it). The primary address alone is for the
+            %legacy command set
+            this.ConnectionSettings.GPIB_SecondaryAddress = 1;
             this.ConnectionSettings.SerialSettings.BaudRate = 115200;
             this.ConnectionSettings.SerialSettings.StopBits = 1;
             this.ConnectionSettings.SerialSettings.Terminator = "LF";
@@ -241,13 +262,40 @@ classdef MercuryIPS < Palladium.Core.Instrument
 
         function [Headers, Units] = GetHeaders(this)
             %Data column headers and units for the values returned by Measure.
+            %Field and current, then the helium level, nitrogen level and
+            %temperature if LogHeliumLevel, LogNitrogenLevel and
+            %LogTemperature are on
             %
             %Outputs:
-            %   Headers - [Name + " - Field (T)", Name + " - Current (A)"]
-            %   Units   - ["T", "A"]
+            %   Headers - e.g. [Name + " - Field (T)", Name + " - Current (A)"]
+            %   Units   - e.g. ["T", "A"]
 
             Headers = [this.Name + " - Field (T)", this.Name + " - Current (A)"];
             Units = ["T", "A"];
+
+            if this.LogHeliumLevel
+                Headers(end+1) = this.Name + " - Helium level (%)";
+                Units(end+1) = "%";
+            end
+            if this.LogNitrogenLevel
+                Headers(end+1) = this.Name + " - Nitrogen level (%)";
+                Units(end+1) = "%";
+            end
+            if this.LogTemperature
+                Headers(end+1) = this.Name + " - Temperature (K)";
+                Units(end+1) = "K";
+            end
+        end
+
+        function level_percent = GetHeliumLevel(this)
+            %Read the helium level, in % (SIG:HEL:LEV of the level meter board LevelMeterUID).
+
+            if this.SimulationMode
+                level_percent = this.GenerateSimulatedData(1, 1, Baseline=60, Variance=0.1);
+                return;
+            end
+
+            level_percent = this.GetDeviceSignal("LVL", this.LevelMeterUID, "SIG:HEL:LEV");
         end
 
         function idnString = GetIDN(this)
@@ -273,6 +321,17 @@ classdef MercuryIPS < Palladium.Core.Instrument
             end
 
             inductance_H = this.GetPSUValue(this.AxisAddress, "IND");
+        end
+
+        function level_percent = GetNitrogenLevel(this)
+            %Read the nitrogen level, in % (SIG:NIT:LEV of the level meter board LevelMeterUID).
+
+            if this.SimulationMode
+                level_percent = this.GenerateSimulatedData(1, 1, Baseline=80, Variance=0.1);
+                return;
+            end
+
+            level_percent = this.GetDeviceSignal("LVL", this.LevelMeterUID, "SIG:NIT:LEV");
         end
 
         function persistentCurrent_A = GetPersistentCurrent(this)
@@ -392,6 +451,17 @@ classdef MercuryIPS < Palladium.Core.Instrument
             isOn = strcmpi(statusStr, "ON");
         end
 
+        function temperature_K = GetTemperature(this)
+            %Read the temperature, in K (SIG:TEMP of the temperature sensor TemperatureUID).
+
+            if this.SimulationMode
+                temperature_K = this.GenerateSimulatedData(1, 1, Baseline=4.2, Variance=0.01);
+                return;
+            end
+
+            temperature_K = this.GetDeviceSignal("TEMP", this.TemperatureUID, "SIG:TEMP");
+        end
+
         function voltage_V = GetVoltage(this)
             %Read the output voltage, in V (SIG:VOLT).
 
@@ -415,15 +485,27 @@ classdef MercuryIPS < Palladium.Core.Instrument
         end
 
         function [dataRow] = Measure(this)
-            %Read the field and current.
+            %Read the field and current, then the helium level, nitrogen level and temperature if they are switched on.
             %
             %Outputs:
-            %   dataRow - [field in T, current in A]
+            %   dataRow - [field in T, current in A], with the helium level (%),
+            %             nitrogen level (%) and temperature (K) after them if
+            %             LogHeliumLevel, LogNitrogenLevel and LogTemperature are on
 
             field = this.GetField();
             current = this.GetCurrent();
 
             dataRow = [field, current];
+
+            if this.LogHeliumLevel
+                dataRow(end+1) = this.GetHeliumLevel();
+            end
+            if this.LogNitrogenLevel
+                dataRow(end+1) = this.GetNitrogenLevel();
+            end
+            if this.LogTemperature
+                dataRow(end+1) = this.GetTemperature();
+            end
         end
 
         function resultString = ReadValue(this, command, readPrefix)
@@ -448,7 +530,7 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 return;
             end
 
-            resultString = char(this.QueryString(string(readPrefix) + string(command)));
+            resultString = string(this.QueryString(string(readPrefix) + string(command)));
         end
 
         function SetCurrentRampRate_AminMin(this, currentRampRate_Amin)
@@ -468,8 +550,9 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 return;
             end
 
+            currentRampRate_Amin = round(currentRampRate_Amin, this.CurrentDecimals);
             achievedRate = this.SetPSUValue(this.AxisAddress, "SIG:RCST", currentRampRate_Amin);
-            assert(achievedRate == currentRampRate_Amin, "MercuryIPS:RampRateNotSet", "%s", "Failed to set magnet current ramp rate on " + this.Name + ". Requested " + num2str(currentRampRate_Amin) + " A/min, achieved " + num2str(achievedRate) + " A/min.");
+            assert(abs(achievedRate - currentRampRate_Amin) <= 10^-this.CurrentDecimals, "MercuryIPS:RampRateNotSet", "%s", "Failed to set magnet current ramp rate on " + this.Name + ". Requested " + num2str(currentRampRate_Amin) + " A/min, achieved " + num2str(achievedRate) + " A/min.");
         end
 
         function SetFieldRampRate_TeslaMin(this, fieldRampRate_Tmin)
@@ -489,8 +572,9 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 return;
             end
 
+            fieldRampRate_Tmin = round(fieldRampRate_Tmin, this.FieldDecimals);
             achievedRate = this.SetPSUValue(this.AxisAddress, "SIG:RFST", fieldRampRate_Tmin);
-            assert(achievedRate == fieldRampRate_Tmin, "MercuryIPS:RampRateNotSet", "%s", "Failed to set magnet field ramp rate on " + this.Name + ". Requested " + num2str(fieldRampRate_Tmin) + " T/min, achieved " + num2str(achievedRate) + " T/min.");
+            assert(abs(achievedRate - fieldRampRate_Tmin) <= 10^-this.FieldDecimals, "MercuryIPS:RampRateNotSet", "%s", "Failed to set magnet field ramp rate on " + this.Name + ". Requested " + num2str(fieldRampRate_Tmin) + " T/min, achieved " + num2str(achievedRate) + " T/min.");
         end
 
         function SetRampingToTarget(this, target, rate, ~)
@@ -617,8 +701,9 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 return;
             end
 
+            current_A = round(current_A, this.CurrentDecimals);
             achievedSetPt = this.SetPSUValue(this.AxisAddress, "SIG:CSET", current_A);
-            assert(achievedSetPt == current_A, "MercuryIPS:SetPointNotSet", "%s", "Failed to set magnet set point on " + this.Name + ". Requested " + num2str(current_A) + " A, achieved " + num2str(achievedSetPt) + " A.");
+            assert(abs(achievedSetPt - current_A) <= 10^-this.CurrentDecimals, "MercuryIPS:SetPointNotSet", "%s", "Failed to set magnet set point on " + this.Name + ". Requested " + num2str(current_A) + " A, achieved " + num2str(achievedSetPt) + " A.");
         end
 
         function SetTargetField(this, field_T)
@@ -639,8 +724,9 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 return;
             end
 
+            field_T = round(field_T, this.FieldDecimals);
             achievedSetPt = this.SetPSUValue(this.AxisAddress, "SIG:FSET", field_T);
-            assert(achievedSetPt == field_T, "MercuryIPS:SetPointNotSet", "%s", "Failed to set magnet set point on " + this.Name + ". Requested " + num2str(field_T) + " T, achieved " + num2str(achievedSetPt) + " T.");
+            assert(abs(achievedSetPt - field_T) <= 10^-this.FieldDecimals, "MercuryIPS:SetPointNotSet", "%s", "Failed to set magnet set point on " + this.Name + ". Requested " + num2str(field_T) + " T, achieved " + num2str(achievedSetPt) + " T.");
         end
 
         function resultString = SetValue(this, command)
@@ -677,6 +763,28 @@ classdef MercuryIPS < Palladium.Core.Instrument
 
     %% Methods (Private)
     methods (Access = private)
+
+        function value = GetDeviceSignal(this, deviceType, uid, noun)
+            %Read a numeric DEV:<uid>:<deviceType>:<noun> value, e.g. deviceType = "LVL", noun = "SIG:HEL:LEV".
+            %
+            %Outputs:
+            %   value - the value, scaled by its SI prefix
+
+            arguments
+                this;
+                deviceType {mustBeTextScalar};
+                uid {mustBeTextScalar};
+                noun {mustBeTextScalar};
+            end
+
+            if this.SimulationMode
+                value = 0;
+                return;
+            end
+
+            responseString = this.ReadValue("DEV:" + string(uid) + ":" + string(deviceType) + ":" + string(noun));
+            value = this.ParseSignalResponse(responseString);
+        end
 
         function strVal = GetPSUString(this, uid, noun)
             %Read a text DEV:<uid>:PSU:<noun> value, e.g. noun = "ACTN" or "SIG:SWHT".
@@ -762,14 +870,7 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %Outputs:
             %   value - the value, scaled by its SI prefix
 
-            tokens = strsplit(char(responseString), ":");
-
-            if ~isempty(tokens) && any(strcmpi(tokens{end}, ["VALID", "INVALID"]))
-                if strcmpi(tokens{end}, "INVALID")
-                    error("MercuryIPS:InvalidResponse", "%s", "MercuryiPS returned INVALID for command response: " + string(responseString));
-                end
-                tokens(end) = [];
-            end
+            tokens = this.StripAndCheckStatusToken(strsplit(char(responseString), ":"), responseString);
 
             lastToken = tokens{end};
 
@@ -810,7 +911,7 @@ classdef MercuryIPS < Palladium.Core.Instrument
             value = str2double(parts{1}) * this.GetSIPrefixMultiplier(strtrim(parts{2}));
         end
 
-        function strVal = ParseStringResponse(~, responseString)
+        function strVal = ParseStringResponse(this, responseString)
             %Parse a STAT:...:<value> reply whose value is text, e.g. ON/OFF or HOLD/RTOS/RTOZ/CLMP.
             %Errors on an INVALID reply
             %
@@ -820,14 +921,7 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %Outputs:
             %   strVal - the value
 
-            tokens = strsplit(char(responseString), ":");
-
-            if ~isempty(tokens) && any(strcmpi(tokens{end}, ["VALID", "INVALID"]))
-                if strcmpi(tokens{end}, "INVALID")
-                    error("MercuryIPS:InvalidResponse", "%s", "MercuryiPS returned INVALID for command response: " + string(responseString));
-                end
-                tokens(end) = [];
-            end
+            tokens = this.StripAndCheckStatusToken(strsplit(char(responseString), ":"), responseString);
 
             strVal = string(tokens{end});
         end
@@ -886,6 +980,36 @@ classdef MercuryIPS < Palladium.Core.Instrument
             commandStr = "DEV:" + string(uid) + ":PSU:" + string(noun) + ":" + Palladium.Core.Instrument.NumberToCommandString(value);
             responseString = this.SetValue(commandStr);
             confirmedValue = this.ParseSignalResponse(responseString);
+        end
+
+        function tokens = StripAndCheckStatusToken(~, tokens, originalResponse)
+            %Remove a trailing VALID from a split reply, or raise an error for an invalid-command reply.
+            %The invalid replies are INVALID, NOT_FOUND, N/A and DENIED, as for
+            %the MercuryITC
+            %
+            %Inputs:
+            %   tokens           - the reply, split at its colons
+            %   originalResponse - the whole reply, for error messages
+            %
+            %Outputs:
+            %   tokens - the tokens without VALID
+
+            if isempty(tokens)
+                return;
+            end
+
+            switch(upper(string(tokens{end})))
+                case "VALID"
+                    tokens(end) = [];
+                case "INVALID"
+                    error("MercuryIPS:InvalidResponse", "%s", "MercuryiPS returned INVALID for command response: " + string(originalResponse));
+                case "NOT_FOUND"
+                    error("MercuryIPS:DeviceUIDNotFound", "%s", "MercuryiPS device UID not found (NOT_FOUND) - check AxisAddress against GetDeviceCatalog: " + string(originalResponse));
+                case "N/A"
+                    error("MercuryIPS:FunctionNotApplicable", "%s", "MercuryiPS - function does not apply to this device (N/A), e.g. a group-only command sent to a board: " + string(originalResponse));
+                case "DENIED"
+                    error("MercuryIPS:PermissionDenied", "%s", "MercuryiPS denied permission to change this parameter (DENIED): " + string(originalResponse));
+            end
         end
 
     end

@@ -76,6 +76,21 @@ classdef test_MercuryITC < matlab.unittest.TestCase
             testCase.verifyEqual(addresses, ["DEV:MB1.T1:TEMP", "DEV:DB5.P1:PRES"]);
         end
 
+        function AliasesReplaceAddressesInHeadersTest(testCase)
+            %A blank alias leaves the device address as the header; units still come from the address
+            [instr, connection] = testCase.makeInstrument();
+            connection.QueryResponses("READ:SYS:CAT") = "STAT:SYS:CAT:DEV:DB4.G1:AUX:DEV:MB0.H1:HTR:DEV:MB1.T1:TEMP";
+            instr.GetDeviceCatalogue();
+            instr.Name = "ITC";
+            instr.Channel_1_Alias = "Needle valve";
+            instr.Channel_3_Alias = "  Sample temperature ";
+
+            [headers, units] = instr.GetHeaders();
+
+            testCase.verifyEqual(headers, ["ITC - Needle valve", "ITC - DEV:MB0.H1:HTR", "ITC - Sample temperature"]);
+            testCase.verifyEqual(units, ["%", "W", "K"]);
+        end
+
         function GPIBUsesSecondaryAddress1Test(testCase)
             %SCPI over GPIB needs secondary address 1 (manual 9.2.1)
             instr = InstrumentTestingInstruments.RecordingMercuryITC();
