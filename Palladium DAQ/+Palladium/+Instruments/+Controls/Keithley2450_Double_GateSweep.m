@@ -29,6 +29,19 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
         %How often Run() checks, while waiting for the timing loops, whether
         %they have finished or Abort has been pressed
         PollInterval_s = 0.05;
+
+        %The range of the voltage limit the 2450 can be given when it
+        %sources a current (smu.source.vlimit.level; Reference Manual:
+        %0.02 V to 210 V), in volts. A 1 mV limit cannot be set
+        VoltageLimitRange_V = [0.02 210];
+
+        %The rest of the 2450's ranges the sweep's settings must be within
+        %(Reference Manual). The GUI's fields enforce the ones that apply to
+        %a single field, and ValidateSweepSettings all of them
+        MaxSourceVoltage_V = 210;           %Source span: +/-210 V (200 V range plus 5% overrange)
+        MaxSourceCurrent_A = 1.05;          %Source span: +/-1.05 A
+        CurrentLimitRange_A = [1e-9 1.05];  %The current limit, when sourcing a voltage: 1 nA to 1.05 A
+        NPLCRange = [0.01 10];              %Power line cycles per measurement
     end
 
     %% Properties (Public) - Sweep Parameters
@@ -569,7 +582,15 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
                 sweepDetails = this.PendingRunDetails;
                 this.PendingRun = false;
                 this.PendingRunDetails = [];
-                this.RunFromGUI(sweepDetails);
+
+                %Report a failure here rather than let it escape into the
+                %tick: the instrument's measurement would catch it and
+                %only log a warning, though the sweep has not run
+                try
+                    this.RunFromGUI(sweepDetails);
+                catch err
+                    this.ReportRunError(err);
+                end
             end
         end
 
@@ -589,8 +610,8 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             [p, this.GateOVPSetting] = this.CheckInstrumentLimits(this.SecondInstrument, "Gate (pulse)", "Gate pulse train", this.GetGateVoltageExtremes(), this.Compliance2450_Gate_A);
             problems = [problems, p];
 
-            if this.NPLC < 0.01 || this.NPLC > 10
-                problems(end+1) = "NPLC " + num2str(this.NPLC) + " is outside the 2450's 0.01 to 10 range.";
+            if this.NPLC < this.NPLCRange(1) || this.NPLC > this.NPLCRange(2)
+                problems(end+1) = "NPLC " + num2str(this.NPLC) + " is outside the 2450's " + num2str(this.NPLCRange(1)) + " to " + num2str(this.NPLCRange(2)) + " range.";
             end
 
             if ~isempty(problems)
@@ -714,7 +735,7 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             end
         end
 
-        function [problems, ovpSetting] = CheckCurrentSourceLimits(~, instr, roleName, bias_A, vlimit_V)
+        function [problems, ovpSetting] = CheckCurrentSourceLimits(this, instr, roleName, bias_A, vlimit_V)
             %As CheckInstrumentLimits, for an instrument sourcing a current
             %(bias_A) with a voltage limit (vlimit_V): the output can swing
             %up to the voltage limit, so that is what the OVP, interlock
@@ -726,8 +747,9 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             limitDesc = "voltage limit " + num2str(vlimit_V, 4) + " V";
 
             %Voltage limit range (it is limited to 210 V, the source span)
-            if vlimit_V < 0.02 || vlimit_V > 210
-                problems(end+1) = roleName + ": " + limitDesc + " is outside the 2450's 0.02 V to 210 V range.";
+            range_V = this.VoltageLimitRange_V;
+            if vlimit_V < range_V(1) || vlimit_V > range_V(2)
+                problems(end+1) = roleName + ": " + limitDesc + " is outside the 2450's " + num2str(range_V(1)) + " V to " + num2str(range_V(2)) + " V range.";
             end
 
             %Must be below the instrument's own overvoltage protection
@@ -743,14 +765,14 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
 
             %Current source range (1.05 A at most), and the power envelope
             %(at most 105 mA above 21 V)
-            if abs(bias_A) > 1.05
-                problems(end+1) = roleName + ": bias current " + num2str(bias_A) + " A is outside the 2450's +/-1.05 A source range.";
+            if abs(bias_A) > this.MaxSourceCurrent_A
+                problems(end+1) = roleName + ": bias current " + num2str(bias_A) + " A is outside the 2450's +/-" + num2str(this.MaxSourceCurrent_A) + " A source range.";
             elseif vlimit_V > 21 && abs(bias_A) > 0.105
                 problems(end+1) = roleName + ": bias current " + num2str(bias_A) + " A is above 105 mA, which the 2450 cannot source above 21 V - " + limitDesc + ".";
             end
         end
 
-        function [problems, ovpSetting] = CheckInstrumentLimits(~, instr, roleName, levelName, levels, compliance_A)
+        function [problems, ovpSetting] = CheckInstrumentLimits(this, instr, roleName, levelName, levels, compliance_A)
             %Check the voltage levels and current limit one instrument will
             %use against the 2450's source range, power envelope and
             %compliance range, and against the instrument's own OVP and
@@ -762,8 +784,8 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             [ovp_V, ovpSetting] = instr.GetVoltageSourceOVP();
 
             %Hardware source span: +/-210 V (200 V range plus 5% overrange)
-            if maxAbs_V > 210
-                problems(end+1) = roleName + ": " + levelDesc + " exceeds the 2450's +/-210 V source maximum.";
+            if maxAbs_V > this.MaxSourceVoltage_V
+                problems(end+1) = roleName + ": " + levelDesc + " exceeds the 2450's +/-" + num2str(this.MaxSourceVoltage_V) + " V source maximum.";
             end
 
             %The instrument's own overvoltage protection, as set on it
@@ -780,8 +802,9 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
 
             %Current limit range, and the power envelope (at most 105 mA
             %above 21 V)
-            if compliance_A < 1e-9 || compliance_A > 1.05
-                problems(end+1) = roleName + ": current limit " + num2str(compliance_A) + " A is outside the 2450's 1 nA to 1.05 A range.";
+            range_A = this.CurrentLimitRange_A;
+            if compliance_A < range_A(1) || compliance_A > range_A(2)
+                problems(end+1) = roleName + ": current limit " + num2str(compliance_A) + " A is outside the 2450's " + num2str(range_A(1)) + " A to " + num2str(range_A(2)) + " A range.";
             elseif maxAbs_V > 21 && compliance_A > 0.105
                 problems(end+1) = roleName + ": current limit " + num2str(compliance_A) + " A is above 105 mA, which the 2450 cannot source above 21 V - " + levelDesc + ".";
             end
@@ -954,6 +977,18 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             data.Time_2450_Gate = gateCols(3, :);
         end
 
+        function ReportRunError(this, err)
+            %Report an error from a sweep requested in the GUI, which has
+            %no caller to pass it to (it is started from a timer, or from
+            %within a measurement tick), through the Controller's error
+            %handling - the error dialogue
+            if ~isempty(this.ParentController)
+                this.ParentController.HandleCallbackError("Double gate sweep failed", err);
+            else
+                this.LogWarning("Double gate sweep failed: " + err.message);
+            end
+        end
+
         function RunFromGUI(this, sweepDetails)
             %Run a sweep requested from the GUI. If it fails, put the GUI
             %back in its ready state (so the Run button is usable again)
@@ -978,11 +1013,7 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             try
                 this.RunFromGUI(sweepDetails);
             catch err
-                if ~isempty(this.ParentController)
-                    this.ParentController.HandleCallbackError("Double gate sweep failed", err);
-                else
-                    this.LogWarning("Double gate sweep failed: " + err.message);
-                end
+                this.ReportRunError(err);
             end
         end
 
