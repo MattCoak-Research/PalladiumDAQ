@@ -48,6 +48,14 @@ classdef MercuryIPS < Palladium.Core.Instrument
         AxisAddress {mustBeTextScalar} = "GRPZ";
 
         FieldLimits_T (1,2) double = [-16 16];                  %Lowest and highest target field allowed in the Sweep Control, in T
+
+        %Optional extra data columns, after the field and current. They are off by default, as an instrument without the board gives an error on every reading
+        LogHeliumLevel (1,1) logical = false;                   %true: also record the helium level (%), read from the level meter board LevelMeterUID
+        LogNitrogenLevel (1,1) logical = false;                 %true: also record the nitrogen level (%), read from the level meter board LevelMeterUID
+        LogTemperature (1,1) logical = false;                   %true: also record the temperature (K), read from the temperature sensor TemperatureUID
+
+        LevelMeterUID {mustBeTextScalar} = "DB1.L1";            %UID of the level meter board, e.g. "DB1.L1". GetDeviceCatalog lists them (type LVL)
+        TemperatureUID {mustBeTextScalar} = "MB1.T1";           %UID of the temperature sensor, e.g. "MB1.T1" (motherboard) or "DB4.T1". GetDeviceCatalog lists them (type TEMP)
     end
 
     %% Constructor
@@ -254,13 +262,40 @@ classdef MercuryIPS < Palladium.Core.Instrument
 
         function [Headers, Units] = GetHeaders(this)
             %Data column headers and units for the values returned by Measure.
+            %Field and current, then the helium level, nitrogen level and
+            %temperature if LogHeliumLevel, LogNitrogenLevel and
+            %LogTemperature are on
             %
             %Outputs:
-            %   Headers - [Name + " - Field (T)", Name + " - Current (A)"]
-            %   Units   - ["T", "A"]
+            %   Headers - e.g. [Name + " - Field (T)", Name + " - Current (A)"]
+            %   Units   - e.g. ["T", "A"]
 
             Headers = [this.Name + " - Field (T)", this.Name + " - Current (A)"];
             Units = ["T", "A"];
+
+            if this.LogHeliumLevel
+                Headers(end+1) = this.Name + " - Helium level (%)";
+                Units(end+1) = "%";
+            end
+            if this.LogNitrogenLevel
+                Headers(end+1) = this.Name + " - Nitrogen level (%)";
+                Units(end+1) = "%";
+            end
+            if this.LogTemperature
+                Headers(end+1) = this.Name + " - Temperature (K)";
+                Units(end+1) = "K";
+            end
+        end
+
+        function level_percent = GetHeliumLevel(this)
+            %Read the helium level, in % (SIG:HEL:LEV of the level meter board LevelMeterUID).
+
+            if this.SimulationMode
+                level_percent = this.GenerateSimulatedData(1, 1, Baseline=60, Variance=0.1);
+                return;
+            end
+
+            level_percent = this.GetDeviceSignal("LVL", this.LevelMeterUID, "SIG:HEL:LEV");
         end
 
         function idnString = GetIDN(this)
@@ -286,6 +321,17 @@ classdef MercuryIPS < Palladium.Core.Instrument
             end
 
             inductance_H = this.GetPSUValue(this.AxisAddress, "IND");
+        end
+
+        function level_percent = GetNitrogenLevel(this)
+            %Read the nitrogen level, in % (SIG:NIT:LEV of the level meter board LevelMeterUID).
+
+            if this.SimulationMode
+                level_percent = this.GenerateSimulatedData(1, 1, Baseline=80, Variance=0.1);
+                return;
+            end
+
+            level_percent = this.GetDeviceSignal("LVL", this.LevelMeterUID, "SIG:NIT:LEV");
         end
 
         function persistentCurrent_A = GetPersistentCurrent(this)
@@ -405,6 +451,17 @@ classdef MercuryIPS < Palladium.Core.Instrument
             isOn = strcmpi(statusStr, "ON");
         end
 
+        function temperature_K = GetTemperature(this)
+            %Read the temperature, in K (SIG:TEMP of the temperature sensor TemperatureUID).
+
+            if this.SimulationMode
+                temperature_K = this.GenerateSimulatedData(1, 1, Baseline=4.2, Variance=0.01);
+                return;
+            end
+
+            temperature_K = this.GetDeviceSignal("TEMP", this.TemperatureUID, "SIG:TEMP");
+        end
+
         function voltage_V = GetVoltage(this)
             %Read the output voltage, in V (SIG:VOLT).
 
@@ -428,15 +485,27 @@ classdef MercuryIPS < Palladium.Core.Instrument
         end
 
         function [dataRow] = Measure(this)
-            %Read the field and current.
+            %Read the field and current, then the helium level, nitrogen level and temperature if they are switched on.
             %
             %Outputs:
-            %   dataRow - [field in T, current in A]
+            %   dataRow - [field in T, current in A], with the helium level (%),
+            %             nitrogen level (%) and temperature (K) after them if
+            %             LogHeliumLevel, LogNitrogenLevel and LogTemperature are on
 
             field = this.GetField();
             current = this.GetCurrent();
 
             dataRow = [field, current];
+
+            if this.LogHeliumLevel
+                dataRow(end+1) = this.GetHeliumLevel();
+            end
+            if this.LogNitrogenLevel
+                dataRow(end+1) = this.GetNitrogenLevel();
+            end
+            if this.LogTemperature
+                dataRow(end+1) = this.GetTemperature();
+            end
         end
 
         function resultString = ReadValue(this, command, readPrefix)
@@ -694,6 +763,28 @@ classdef MercuryIPS < Palladium.Core.Instrument
 
     %% Methods (Private)
     methods (Access = private)
+
+        function value = GetDeviceSignal(this, deviceType, uid, noun)
+            %Read a numeric DEV:<uid>:<deviceType>:<noun> value, e.g. deviceType = "LVL", noun = "SIG:HEL:LEV".
+            %
+            %Outputs:
+            %   value - the value, scaled by its SI prefix
+
+            arguments
+                this;
+                deviceType {mustBeTextScalar};
+                uid {mustBeTextScalar};
+                noun {mustBeTextScalar};
+            end
+
+            if this.SimulationMode
+                value = 0;
+                return;
+            end
+
+            responseString = this.ReadValue("DEV:" + string(uid) + ":" + string(deviceType) + ":" + string(noun));
+            value = this.ParseSignalResponse(responseString);
+        end
 
         function strVal = GetPSUString(this, uid, noun)
             %Read a text DEV:<uid>:PSU:<noun> value, e.g. noun = "ACTN" or "SIG:SWHT".
