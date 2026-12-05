@@ -72,6 +72,45 @@ classdef test_DoubleGateSweepMainMode < matlab.unittest.TestCase
             testCase.verifyTrue(any(cmds == "smu.source.range = " + nts(10e-9)));
         end
 
+        function GuiFieldLimitsTest(testCase)
+            %The fields only take what their tooltips say the 2450 can be
+            %set to - the Main's bias and limit following the mode
+            pd = testCase.Programme;
+            main = pd.AddInstrument("Keithley2450", ConnectionType="Debug");
+            cont = pd.AddInstrumentControl(main, "Double 2450 Gate Sweep");
+            warning("off", "MATLAB:structOnObject");
+            testCase.addTeardown(@() warning("on", "MATLAB:structOnObject"));
+            gui = struct(struct(cont).GUIView);
+
+            %Gate
+            testCase.verifyEqual(gui.CompliancemAEditField_2.Limits, [1e-6 1050], "AbsTol", 1e-12);
+            testCase.verifyEqual(gui.BaselineVEditField.Limits, [-210 210]);
+            testCase.verifyEqual(gui.PulseWidthsEditField.Limits, [1e-3 Inf]);
+            testCase.verifyEqual(gui.NPLCEditField.Limits, [0.01 10]);
+
+            %Main, source V
+            testCase.verifyEqual(gui.BiasVEditField.Limits, [-210 210]);
+            testCase.verifyEqual(gui.CompliancemAEditField.Limits, [1e-6 1050], "AbsTol", 1e-12);
+
+            %Main, source I
+            testCase.changeMode(gui, "SourceIMeasureV");
+            testCase.verifyEqual(gui.BiasVEditField.Limits, [-1.05e6 1.05e6], "RelTol", 1e-12);
+            testCase.verifyEqual(gui.CompliancemAEditField.Limits, [0.02 210]);
+
+            %A value outside is refused, the edge is taken
+            testCase.verifyError(@() set(gui.CompliancemAEditField, "Value", 0.001), ?MException);
+            testCase.verifyError(@() set(gui.BaselineVEditField, "Value", 211), ?MException);
+            testCase.verifyError(@() set(gui.NPLCEditField, "Value", 20), ?MException);
+            gui.CompliancemAEditField.Value = 0.02;
+            gui.BaselineVEditField.Value = -210;
+
+            %Back to source V: its own limits, and the values it had
+            testCase.changeMode(gui, "SourceVMeasureI");
+            testCase.verifyEqual(gui.BiasVEditField.Limits, [-210 210]);
+            testCase.verifyEqual(gui.CompliancemAEditField.Limits, [1e-6 1050], "AbsTol", 1e-12);
+            testCase.verifyError(@() set(gui.CompliancemAEditField, "Value", 0), ?MException);
+        end
+
         function GuiModeChangeTest(testCase)
             %Changing the drop-down relabels the fields, shows each
             %mode's own remembered values, and sets the control's mode
@@ -93,12 +132,48 @@ classdef test_DoubleGateSweepMainMode < matlab.unittest.TestCase
             testCase.verifyEqual(gui.CompliancemAEditFieldLabel.Text, 'Compliance (V)');
             testCase.verifyEqual(gui.BiasVEditField.Value, 0, "Current mode starts from zero bias, not the voltage");
             testCase.verifyEqual(gui.CompliancemAEditField.Value, 1);
+            testCase.verifyEqual(gui.CompliancemAEditField.Limits, Palladium.Instruments.Controls.Keithley2450_Double_GateSweep.VoltageLimitRange_V, "The voltage limit field only takes what the 2450 can be set to");
+            testCase.verifyEqual(gui.CompliancemAEditField.Limits, [0.02 210]);
 
             gui.BiasVEditField.Value = 5;
             testCase.changeMode(gui, "SourceVMeasureI");
             testCase.verifyEqual(cont.MainMode, "SourceVMeasureI");
             testCase.verifyEqual(gui.BiasVEditField.Value, 2, "Voltage mode's own values are back");
             testCase.verifyEqual(gui.CompliancemAEditField.Value, 0.5);
+            testCase.verifyEqual(gui.CompliancemAEditField.Limits, [1e-6 1050], "AbsTol", 1e-12, "The current limit (mA) has its own range, not the voltage limit's");
+        end
+
+        function GuiTooltipsTest(testCase)
+            %Every edit field has a tooltip, and the Main's bias and limit
+            %ones follow the mode, each giving the limits of what it takes
+            pd = testCase.Programme;
+            main = pd.AddInstrument("Keithley2450", ConnectionType="Debug");
+            cont = pd.AddInstrumentControl(main, "Double 2450 Gate Sweep");
+            warning("off", "MATLAB:structOnObject");
+            testCase.addTeardown(@() warning("on", "MATLAB:structOnObject"));
+            gui = struct(struct(cont).GUIView);
+            tip = @(name) strjoin(string(gui.(name).Tooltip), " ");
+
+            fields = ["BiasVEditField", "CompliancemAEditField", "CompliancemAEditField_2", "BaselineVEditField", "StepSizeVEditField", ...
+                "NoofStepsEditField", "PulseWidthsEditField", "OffTimesEditField", "NPLCEditField", "MinVEditField", "MaxVEditField"];
+            for name = fields
+                testCase.verifyNotEqual(strlength(tip(name)), 0, name + " has a tooltip (voltage mode)");
+            end
+            testCase.verifySubstring(tip("BiasVEditField"), "bias voltage, -210 V to 210 V");
+            testCase.verifySubstring(tip("CompliancemAEditField"), "current compliance limit, 0.000001 mA to 1050 mA");
+            testCase.verifySubstring(tip("OffTimesEditField"), "gap between points");
+            testCase.verifyEqual(contains(tip("OffTimesEditField"), "clamped"), false, "Nothing clamps the off time - the field's minimum is its limit");
+            testCase.verifySubstring(tip("PulseWidthsEditField"), "1 ms minimum");
+
+            testCase.changeMode(gui, "SourceIMeasureV");
+            for name = fields
+                testCase.verifyNotEqual(strlength(tip(name)), 0, name + " has a tooltip (current mode)");
+            end
+            testCase.verifySubstring(tip("BiasVEditField"), "bias current");
+            testCase.verifySubstring(tip("CompliancemAEditField"), "voltage compliance limit, 0.02 V to 210 V");
+
+            testCase.changeMode(gui, "SourceVMeasureI");
+            testCase.verifySubstring(tip("CompliancemAEditField"), "current compliance limit", "Back to the voltage mode's tooltips");
         end
 
         function HeadersTest(testCase)
@@ -120,6 +195,12 @@ classdef test_DoubleGateSweepMainMode < matlab.unittest.TestCase
 
             gs.ComplianceVoltage_V = 300;
             testCase.verifyError(@() gs.ValidateSweepSettings(), "Keithley2450_Double_GateSweep:NothingSourced");
+
+            %The voltage limit's range is 0.02 V to 210 V (Reference Manual)
+            gs.ComplianceVoltage_V = 0.001;
+            testCase.verifyError(@() gs.ValidateSweepSettings(), "Keithley2450_Double_GateSweep:NothingSourced");
+            gs.ComplianceVoltage_V = 0.02;
+            gs.ValidateSweepSettings();     %The smallest limit is allowed
 
             gs.ComplianceVoltage_V = 1;
             gs.BiasCurrent_A = 2;
