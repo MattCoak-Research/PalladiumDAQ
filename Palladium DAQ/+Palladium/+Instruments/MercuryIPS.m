@@ -461,7 +461,7 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 return;
             end
 
-            resultString = char(this.QueryString(string(readPrefix) + string(command)));
+            resultString = string(this.QueryString(string(readPrefix) + string(command)));
         end
 
         function SetCurrentRampRate_AminMin(this, currentRampRate_Amin)
