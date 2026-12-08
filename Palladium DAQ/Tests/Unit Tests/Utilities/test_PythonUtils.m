@@ -79,6 +79,22 @@ classdef test_PythonUtils < matlab.unittest.TestCase
             testCase.verifyEqual(status.Status == "PackagesMissing", ~isempty(status.MissingPackages));
         end
 
+        function test_CheckPythonSetup_Version(testCase)
+            % Assumes Python is installed
+            ok = Palladium.Utilities.PythonUtils.CheckPythonSetup(MinimumMainVersionNumber = 3, MinimumSubVersionNumber = 0, CheckDefaultPackages = false);
+            testCase.verifyEqual(ok.Status, "OK");
+            tooHigh = Palladium.Utilities.PythonUtils.CheckPythonSetup(MinimumMainVersionNumber = 99, CheckDefaultPackages = false);
+            testCase.verifyEqual(tooHigh.Status, "VersionTooLow");
+            testCase.verifyNotEqual(tooHigh.ErrorMessage, "");
+        end
+
+        function test_CheckPythonSetup_ExtraPackages(testCase)
+            % Assumes Python is installed
+            status = Palladium.Utilities.PythonUtils.CheckPythonSetup(ExtraPackages = ["sys", "no_such_package_xyz"], CheckDefaultPackages = false);
+            testCase.verifyEqual(status.Status, "PackagesMissing");
+            testCase.verifyEqual(status.MissingPackages, "no_such_package_xyz");
+        end
+
         function test_MakeSetupStatus(testCase)
             status = Palladium.Utilities.PythonUtils.MakeSetupStatus("LoadFailed", Executable="C:\Python\python.exe", ErrorMessage="Oops");
             testCase.verifyEqual(status.Status, "LoadFailed");

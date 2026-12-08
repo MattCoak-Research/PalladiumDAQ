@@ -39,18 +39,33 @@ classdef PythonUtils
             pyrun("import sys" + newline + "if folder not in sys.path: sys.path.append(folder)", folder=char(directoryPath));
         end
 
-        function status = CheckPythonSetup()
-            %Check whether Python instruments can be used: that MATLAB can load Python, and it has the packages needed.
+        function status = CheckPythonSetup(Settings)
+            %Check whether Python instruments can be used: that MATLAB can load Python, it is a recent enough version, and it has the packages needed.
             %Loads Python, if it isn't loaded already. The packages are
-            %RequiredPackages, looked for without importing them
+            %RequiredPackages (unless CheckDefaultPackages is false) plus
+            %any ExtraPackages, looked for without importing them
+            %
+            %Inputs (name-value):
+            %   MinimumMainVersionNumber - the lowest major version, e.g. 3. Default [] (any)
+            %   MinimumSubVersionNumber  - the lowest minor version, e.g. 11. Default [] (any)
+            %   ExtraPackages            - further packages to look for, whose pip and import names are the same, e.g. "numpy". Default none
+            %   CheckDefaultPackages     - whether to look for RequiredPackages. Default true
             %
             %Outputs:
             %   status - struct with fields:
             %       Status - "OK", "NotFound" (no Python found), "LoadFailed"
-            %           (found, but MATLAB couldn't load it) or "PackagesMissing"
+            %           (found, but MATLAB couldn't load it), "VersionTooLow"
+            %           or "PackagesMissing"
             %       Version, Executable - the Python MATLAB uses ("" if none)
-            %       MissingPackages - pip names of any missing required packages
+            %       MissingPackages - names of any missing packages
             %       ErrorMessage - why Python couldn't be used ("" if it could)
+
+            arguments
+                Settings.MinimumMainVersionNumber = [];
+                Settings.MinimumSubVersionNumber = [];
+                Settings.ExtraPackages string = strings(1, 0);
+                Settings.CheckDefaultPackages (1,1) logical = true;
+            end
 
             env = pyenv;
             status = Palladium.Utilities.PythonUtils.MakeSetupStatus("OK", Version=env.Version, Executable=env.Executable);
@@ -69,9 +84,30 @@ classdef PythonUtils
                 return
             end
 
+            %Check the version is high enough
+            c = double(strsplit(status.Version, "."));
+            if ~isempty(Settings.MinimumMainVersionNumber)
+                minSub = Settings.MinimumSubVersionNumber;
+                if isempty(minSub)
+                    minSub = 0;
+                end
+                if c(1) < Settings.MinimumMainVersionNumber || (c(1) == Settings.MinimumMainVersionNumber && c(2) < minSub)
+                    status.Status = "VersionTooLow";
+                    status.ErrorMessage = "Python " + status.Version + " found, but " + Settings.MinimumMainVersionNumber + "." + minSub + " or later is needed";
+                    return
+                end
+            end
+
             %Look for each package, without importing it
-            pkgs = Palladium.Utilities.PythonUtils.RequiredPackages;
-            mods = Palladium.Utilities.PythonUtils.RequiredModules;
+            if Settings.CheckDefaultPackages
+                pkgs = Palladium.Utilities.PythonUtils.RequiredPackages;
+                mods = Palladium.Utilities.PythonUtils.RequiredModules;
+            else
+                pkgs = strings(1, 0);
+                mods = strings(1, 0);
+            end
+            pkgs = [pkgs, Settings.ExtraPackages(:)'];
+            mods = [mods, Settings.ExtraPackages(:)'];
             for i = 1 : numel(pkgs)
                 found = pyrun("import importlib.util; found = importlib.util.find_spec(name) is not None", "found", name=mods(i));
                 if ~logical(found)
@@ -262,7 +298,7 @@ classdef PythonUtils
             %Make a Python setup status struct, as returned by CheckPythonSetup.
 
             arguments
-                statusName {mustBeTextScalar};              %"OK", "NotFound", "LoadFailed" or "PackagesMissing"
+                statusName {mustBeTextScalar};              %"OK", "NotFound", "LoadFailed", "VersionTooLow" or "PackagesMissing"
                 Settings.Version = "";                      %Python version
                 Settings.Executable = "";                   %Path of the Python executable
                 Settings.MissingPackages = strings(1, 0);   %pip names of missing packages
