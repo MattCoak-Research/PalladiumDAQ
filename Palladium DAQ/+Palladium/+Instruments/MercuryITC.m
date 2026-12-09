@@ -1,7 +1,8 @@
 classdef MercuryITC < Palladium.Core.Instrument
     %MercuryITC - Instrument driver for the Oxford Instruments Mercury iTC temperature controller.
     %Logs one reading per device board each measurement tick: temperature (K)
-    %for temperature sensors, heater power (W) for heaters, valve opening (%)
+    %for temperature sensors, heater power (% of the heater's maximum power,
+    %PMAX, as on the front panel) for heaters, valve opening (%)
     %for auxiliary (gas flow) boards and pressure for pressure sensors. When it
     %connects, the driver reads the instrument's device catalogue (`SYS:CAT`)
     %and fills each `Channel_n_Name` left at "Default" with the next device
@@ -58,6 +59,7 @@ classdef MercuryITC < Palladium.Core.Instrument
     properties(Access = private)
         DeviceCatalogue string = strings(1, 0);                 %Addresses of the devices found on the instrument, read by GetDeviceCatalogue when connecting
         WarnedUnits string = strings(1, 0);                     %Units in replies that weren't recognised, already warned about (see UnitMultiplier)
+        HeaterMaxPower = dictionary(strings(0, 1), zeros(0, 1));    %Maximum power (PMAX, W) of each heater read so far, by device address, so it is only read once per connection (see GetHeaterMaxPower)
     end
 
     %% Constructor
@@ -217,7 +219,7 @@ classdef MercuryITC < Palladium.Core.Instrument
             %
             %Outputs:
             %   Headers - e.g. "MercuryITC - DEV:MB1.T1:TEMP", or "MercuryITC - Sample temperature" with an alias
-            %   Units   - matching units, from the device type: "K", "W", "%" or "mbar"
+            %   Units   - matching units, from the device type: "K", "%" or "mbar"
 
             if isempty(this.DeviceCatalogue)
                 Palladium.Logging.Logger.Log("Warning", "Device Catalogue empty in Mercury ITC - no modules found or GetDeviceCatalogue not yet called");
@@ -234,6 +236,31 @@ classdef MercuryITC < Palladium.Core.Instrument
                 Units(i) = this.GuessUnitFromDeviceAddress(addresses(i));
             end
             Headers = this.Name + " - " + labels;
+        end
+
+        function power_percent = GetHeaterPowerPercent(this, deviceAddress)
+            %Read a heater's power as a percentage of its maximum power, as on the front panel.
+            %The power (`SIG:POWR`, in W) divided by the heater's maximum
+            %power (`PMAX`, read once and kept until the next connection)
+            %
+            %Inputs:
+            %   deviceAddress - the heater's address, e.g. "DEV:MB0.H1:HTR"
+            %
+            %Outputs:
+            %   power_percent - the power in %, or NaN if PMAX isn't a positive number
+
+            arguments
+                this;
+                deviceAddress {mustBeTextScalar};
+            end
+
+            if this.SimulationMode
+                power_percent = this.GenerateSimulatedData(1, Baseline=10, Variance=0.1);
+                return;
+            end
+
+            power_W = this.GetSignal(deviceAddress, "POWR");
+            power_percent = 100 * power_W / this.GetHeaterMaxPower(deviceAddress);
         end
 
         function idnString = GetIDN(this)
@@ -382,8 +409,9 @@ classdef MercuryITC < Palladium.Core.Instrument
         function [dataRow] = Measure(this)
             %Read one signal from each channel's device, in the same order as GetHeaders.
             %The signal is chosen from the device type: TEMP for temperature
-            %sensors, POWR for heaters, PERC for auxiliary boards and PRES for
-            %pressure sensors. Other device types give NaN
+            %sensors, POWR for heaters (as a percentage of the heater's
+            %PMAX, see GetHeaterPowerPercent), PERC for auxiliary boards and
+            %PRES for pressure sensors. Other device types give NaN
             %
             %Outputs:
             %   dataRow - one reading per channel
@@ -398,7 +426,9 @@ classdef MercuryITC < Palladium.Core.Instrument
                 end
 
                 signalName = this.GuessSignalNameFromDeviceAddress(addresses(i));
-                if signalName ~= ""
+                if signalName == "POWR"
+                    dataRow(i) = this.GetHeaterPowerPercent(addresses(i));
+                elseif signalName ~= ""
                     dataRow(i) = this.GetSignal(addresses(i), signalName);
                 end
             end
@@ -514,6 +544,7 @@ classdef MercuryITC < Palladium.Core.Instrument
             %Fills any Channel_n_Name left at "Default" (see GetDeviceCatalogue)
 
             OpenConnection@Palladium.Core.Instrument(this);
+            this.HeaterMaxPower = dictionary(strings(0, 1), zeros(0, 1));
             this.DeviceCatalogue = this.GetDeviceCatalogue();
         end
 
@@ -533,6 +564,32 @@ classdef MercuryITC < Palladium.Core.Instrument
             for i = 1:numLogged
                 addresses(i) = this.("Channel_" + string(i) + "_Name");
             end
+        end
+
+        function maxPower_W = GetHeaterMaxPower(this, deviceAddress)
+            %Read a heater's maximum power (`PMAX`), in W, the first time it is needed and keep it.
+            %A value that isn't a positive number gives NaN, with a warning
+            %logged once, so the heater's percentage is then NaN
+            %
+            %Inputs:
+            %   deviceAddress - the heater's address, e.g. "DEV:MB0.H1:HTR"
+            %
+            %Outputs:
+            %   maxPower_W - PMAX, in W
+
+            deviceAddress = string(deviceAddress);
+
+            if isKey(this.HeaterMaxPower, deviceAddress)
+                maxPower_W = this.HeaterMaxPower(deviceAddress);
+                return;
+            end
+
+            maxPower_W = this.ParseSignalResponse(this.ReadValue(deviceAddress + ":PMAX"));
+            if ~(maxPower_W > 0)
+                Palladium.Logging.Logger.Log("Warning", this.Name + ": maximum power (PMAX) of " + deviceAddress + " is " + string(maxPower_W) + " - its power can't be given as a percentage, so is recorded as NaN");
+                maxPower_W = NaN;
+            end
+            this.HeaterMaxPower(deviceAddress) = maxPower_W;
         end
 
         function strVal = GetLoopString(this, deviceAddress, loopCommand)
@@ -620,14 +677,14 @@ classdef MercuryITC < Palladium.Core.Instrument
             %   deviceAddress - a device address from the catalogue
             %
             %Outputs:
-            %   unit - "K", "W", "%" or "mbar", or "??" for other device types
+            %   unit - "K", "%" (heaters and auxiliary boards) or "mbar", or "??" for other device types
 
             addr = upper(string(deviceAddress));
 
             if contains(addr, "TEMP")
                 unit = "K";
             elseif contains(addr, "HTR")
-                unit = "W";
+                unit = "%";
             elseif contains(addr, "AUX")
                 unit = "%";
             elseif contains(addr, "PRES")

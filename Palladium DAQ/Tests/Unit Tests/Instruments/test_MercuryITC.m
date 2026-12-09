@@ -88,7 +88,34 @@ classdef test_MercuryITC < matlab.unittest.TestCase
             [headers, units] = instr.GetHeaders();
 
             testCase.verifyEqual(headers, ["ITC - Needle valve", "ITC - DEV:MB0.H1:HTR", "ITC - Sample temperature"]);
-            testCase.verifyEqual(units, ["%", "W", "K"]);
+            testCase.verifyEqual(units, ["%", "%", "K"]);
+        end
+
+        function HeaterIsLoggedAsPercentOfPMAXTest(testCase)
+            %The front panel shows heater power as a percentage of PMAX; POWR alone is in watts
+            [instr, connection] = testCase.makeInstrument();
+            connection.QueryResponses("READ:SYS:CAT") = "STAT:SYS:CAT:DEV:MB0.H1:HTR";
+            connection.QueryResponses("READ:DEV:MB0.H1:HTR:SIG:POWR") = "STAT:DEV:MB0.H1:HTR:SIG:POWR:3.94W";
+            connection.QueryResponses("READ:DEV:MB0.H1:HTR:PMAX") = "STAT:DEV:MB0.H1:HTR:PMAX:40W";
+            instr.GetDeviceCatalogue();
+
+            testCase.verifyEqual(instr.Measure(), 100 * 3.94 / 40, AbsTol=1e-9);
+
+            %PMAX is read once, so a later change isn't picked up until reconnecting
+            connection.QueryResponses("READ:DEV:MB0.H1:HTR:PMAX") = "STAT:DEV:MB0.H1:HTR:PMAX:80W";
+            testCase.verifyEqual(instr.Measure(), 100 * 3.94 / 40, AbsTol=1e-9);
+        end
+
+        function ZeroPMAXGivesNaNTest(testCase)
+            [instr, connection] = testCase.makeInstrument();
+            connection.QueryResponses("READ:SYS:CAT") = "STAT:SYS:CAT:DEV:MB0.H1:HTR";
+            connection.QueryResponses("READ:DEV:MB0.H1:HTR:SIG:POWR") = "STAT:DEV:MB0.H1:HTR:SIG:POWR:3.94W";
+            connection.QueryResponses("READ:DEV:MB0.H1:HTR:PMAX") = "STAT:DEV:MB0.H1:HTR:PMAX:0";
+            instr.GetDeviceCatalogue();
+
+            evalc("value = instr.Measure();");
+
+            testCase.verifyTrue(isnan(value));
         end
 
         function GPIBUsesSecondaryAddress1Test(testCase)
