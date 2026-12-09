@@ -49,6 +49,10 @@ classdef MercuryIPS < Palladium.Core.Instrument
 
         FieldLimits_T (1,2) double = [-16 16];                  %Lowest and highest target field allowed in the Sweep Control, in T
 
+        %Persistent (magnet) field and current columns. The field is the first column, the current follows the output current. Needs a magnet with a persistent switch - without one the reading may give an error on every tick, so turn LogPersistentField off
+        LogPersistentField (1,1) logical = true;                %true: record the field in the magnet (SIG:PFLD, as "Magnet (T)" on the front panel) - the assumed field, which differs from the Field (Current Leads) when the magnet is persistent
+        LogPersistentCurrent (1,1) logical = false;             %true: also record the persistent current in the magnet (SIG:PCUR, in A)
+
         %Optional extra data columns, after the field and current. They are off by default, as an instrument without the board gives an error on every reading
         LogHeliumLevel (1,1) logical = false;                   %true: also record the helium level (%), read from the level meter board LevelMeterUID
         LogNitrogenLevel (1,1) logical = false;                 %true: also record the nitrogen level (%), read from the level meter board LevelMeterUID
@@ -262,17 +266,31 @@ classdef MercuryIPS < Palladium.Core.Instrument
 
         function [Headers, Units] = GetHeaders(this)
             %Data column headers and units for the values returned by Measure.
-            %Field and current, then the helium level, nitrogen level and
-            %temperature if LogHeliumLevel, LogNitrogenLevel and
-            %LogTemperature are on
+            %The magnet field first (if LogPersistentField is on), then the
+            %field from the current in the leads and the output current,
+            %then the persistent current, helium level, nitrogen level and
+            %temperature if LogPersistentCurrent, LogHeliumLevel,
+            %LogNitrogenLevel and LogTemperature are on
             %
             %Outputs:
-            %   Headers - e.g. [Name + " - Field (T)", Name + " - Current (A)"]
-            %   Units   - e.g. ["T", "A"]
+            %   Headers - e.g. [Name + " - Magnet (T)", Name + " - Field (Current Leads) (T)", Name + " - Current (A)"]
+            %   Units   - e.g. ["T", "T", "A"]
 
-            Headers = [this.Name + " - Field (T)", this.Name + " - Current (A)"];
-            Units = ["T", "A"];
+            Headers = strings(1, 0);
+            Units = strings(1, 0);
 
+            if this.LogPersistentField
+                Headers(end+1) = this.Name + " - Magnet (T)";
+                Units(end+1) = "T";
+            end
+
+            Headers(end+1:end+2) = [this.Name + " - Field (Current Leads) (T)", this.Name + " - Current (A)"];
+            Units(end+1:end+2) = ["T", "A"];
+
+            if this.LogPersistentCurrent
+                Headers(end+1) = this.Name + " - Persistent current (A)";
+                Units(end+1) = "A";
+            end
             if this.LogHeliumLevel
                 Headers(end+1) = this.Name + " - Helium level (%)";
                 Units(end+1) = "%";
@@ -485,17 +503,26 @@ classdef MercuryIPS < Palladium.Core.Instrument
         end
 
         function [dataRow] = Measure(this)
-            %Read the field and current, then the helium level, nitrogen level and temperature if they are switched on.
+            %Read the magnet field (if switched on), the field from the leads' current and the output current, then the other optional readings that are switched on, in the same order as GetHeaders.
             %
             %Outputs:
-            %   dataRow - [field in T, current in A], with the helium level (%),
-            %             nitrogen level (%) and temperature (K) after them if
-            %             LogHeliumLevel, LogNitrogenLevel and LogTemperature are on
+            %   dataRow - [magnet field in T (if LogPersistentField), field from
+            %             the leads in T, current in A], then the persistent
+            %             current (A), helium level (%), nitrogen level (%) and
+            %             temperature (K) if LogPersistentCurrent, LogHeliumLevel,
+            %             LogNitrogenLevel and LogTemperature are on
 
-            field = this.GetField();
-            current = this.GetCurrent();
+            dataRow = zeros(1, 0);
 
-            dataRow = [field, current];
+            if this.LogPersistentField
+                dataRow(end+1) = this.GetPersistentField();
+            end
+
+            dataRow(end+1:end+2) = [this.GetField(), this.GetCurrent()];
+
+            if this.LogPersistentCurrent
+                dataRow(end+1) = this.GetPersistentCurrent();
+            end
 
             if this.LogHeliumLevel
                 dataRow(end+1) = this.GetHeliumLevel();
