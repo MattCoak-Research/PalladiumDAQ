@@ -19,6 +19,7 @@ classdef PlottingController < handle
     %% Properties (Private)
     properties(Access = private)
         Plotters = {};      %Cell array of the registered plotters, updated each tick
+        LoggedPlotterErrors (1,:) string = strings(1, 0);   %Errors from plotters already logged (plotter number and message), so a plotter that fails every tick is only logged once - cleared when measurements start
     end
 
     %% Constructor
@@ -44,6 +45,7 @@ classdef PlottingController < handle
         function ClearPlots(this)
             %Clear the data from every registered plotter.
 
+            this.LoggedPlotterErrors = strings(1, 0);
             for i = 1 : length(this.Plotters)
                 this.Plotters{i}.ClearData();
             end
@@ -111,7 +113,9 @@ classdef PlottingController < handle
             %Called by the Controller each tick. Each plotter appends the
             %row if it can, or replots fullDataTable if it needs a full
             %refresh, e.g. after its axes were changed. Deleted plotters are
-            %first dropped from the list
+            %first dropped from the list. An error from one plotter is
+            %logged (once, until measurements next start) and does not stop
+            %the others updating
             %
             %Inputs:
             %   newDataRow    - the new data row
@@ -139,8 +143,13 @@ classdef PlottingController < handle
                 %have changed on this Plotter and it needs a full refresh,
                 %the TryAppendData call will return false and we should
                 %call the full UpdatePlot method instead
-                if(~pltr.TryAppendData(newDataRow))
-                    pltr.PlotData(fullDataTable);
+                try
+                    if(~pltr.TryAppendData(newDataRow))
+                        pltr.PlotData(fullDataTable);
+                    end
+                catch err
+                    %One bad plotter must not stop the ones after it in the list
+                    this.LogPlotterError(i, err);
                 end
             end
         end
@@ -152,9 +161,31 @@ classdef PlottingController < handle
             %Inputs:
             %   varNames - the data column headers
 
+            this.LoggedPlotterErrors = strings(1, 0);
             for i = 1 : length(this.Plotters)
                 this.Plotters{i}.UpdateVariables(varNames);
             end
+        end
+
+    end
+
+    %% Methods (Private)
+    methods(Access = private)
+
+        function LogPlotterError(this, plotterNumber, err)
+            %Log an error from one plotter's update, unless that plotter has already logged this same message.
+            %
+            %Inputs:
+            %   plotterNumber - position of the plotter in the list of registered plotters
+            %   err           - the MException
+
+            key = string(plotterNumber) + "|" + string(err.message);
+            if any(this.LoggedPlotterErrors == key)
+                return;
+            end
+            this.LoggedPlotterErrors(end+1) = key;
+
+            Palladium.Logging.Logger.Log("Warning", "Plotter " + string(plotterNumber) + " could not be updated, so it is not plotting (the other plotters are not affected): " + string(err.message));
         end
 
     end
