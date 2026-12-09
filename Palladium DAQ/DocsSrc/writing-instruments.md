@@ -174,7 +174,7 @@ function height = CreateSetupControls(this, parent)
     grid = uigridlayout(parent, [1 1]);
     uibutton(grid, "Text", "Zero the offset", "ButtonPushedFcn", @(~, ~) this.ZeroOffset());
     height = 60;
-end
+end 
 ```
 
 The area appears between the settings and the Instrument Controls, and the settings shrink to make room. By default the method adds nothing and returns 0, and there is no area. The controls are disabled while measurements run. The PicoVNA driver uses this for its calibration file and Run Calibration buttons.
