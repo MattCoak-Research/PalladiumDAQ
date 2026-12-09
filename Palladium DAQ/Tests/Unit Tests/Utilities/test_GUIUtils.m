@@ -165,6 +165,18 @@ classdef test_GUIUtils < matlab.unittest.TestCase
             testCase.verifyEqual(html, "Needs <a href=""https://www.mathworks.com/products/rftoolbox.html"">RF Toolbox</a>, and see <a href=""https://example.com"">https://example.com</a>.");
         end
 
+        function test_MessageToHTML_MatlabLinkMarkupStaysALink(testCase)
+            %MATLAB's error messages hold <a href="matlab: ..."> links, which were escaped and shown as raw markup
+            msg = "Resource not found." + newline + "See <a href=""matlab: helpview('instrument', 'visadev_connectError')"">related documentation</a> for troubleshooting steps. x < 1";
+            html = Palladium.Utilities.GUIUtils.MessageToHTML(msg);
+            testCase.verifyEqual(html, "Resource not found.<br>See <a href=""matlab: helpview('instrument', 'visadev_connectError')"">related documentation</a> for troubleshooting steps. x &lt; 1");
+        end
+
+        function test_MessageToHTML_MatlabWebLinkMarkupBecomesALink(testCase)
+            html = Palladium.Utilities.GUIUtils.MessageToHTML("See <a href=""https://example.com/x"">the docs</a>.");
+            testCase.verifyEqual(html, "See <a href=""https://example.com/x"">the docs</a>.");
+        end
+
         %% GreekToLaTeX
         function test_GreekToLaTeX_Letters(testCase)
             toLaTeX = @Palladium.Utilities.GUIUtils.GreekToLaTeX;

@@ -405,6 +405,8 @@ classdef GUIUtils
             %* `[text](https://address)` becomes a link showing the text
             %* other http(s) web addresses become links
             %* line breaks are kept
+            %* MATLAB's own link markup in error messages (`<a href="...">text</a>`,
+            %  including `matlab:` command links) is kept as a working link
             %
             %Backslashes are left alone, so Windows paths show correctly.
             %
@@ -415,11 +417,20 @@ classdef GUIUtils
             %   html - the message as HTML (string)
 
             html = string(msg);
+            %Set MATLAB's own links aside while the rest is escaped, then put them back
+            [linkTokens, linkParts] = regexp(html, "<a\s+href\s*=\s*""([^""]*)""\s*>(.*?)</a>", "match", "tokens", "ignorecase");
+            for i = 1 : numel(linkTokens)
+                html = replace(html, linkTokens{i}, char(1) + string(i) + char(2));
+            end
             html = replace(html, ["&", "<", ">"], ["&amp;", "&lt;", "&gt;"]);
             html = regexprep(html, "`([^`]+)`", "<code>$1</code>");
             html = regexprep(html, "\[([^\]]+)\]\((https?://[^)\s]+)\)", "<a href=""$2"">$1</a>");
             html = regexprep(html, "(?<!"")(https?://[^\s<]*[^\s<.,;:)])", "<a href=""$1"">$1</a>");
             html = replace(html, [sprintf("\r\n"), newline], "<br>");
+            for i = 1 : numel(linkTokens)
+                linkText = replace(string(linkParts{i}{2}), ["&", "<", ">"], ["&amp;", "&lt;", "&gt;"]);
+                html = replace(html, char(1) + string(i) + char(2), "<a href=""" + string(linkParts{i}{1}) + """>" + linkText + "</a>");
+            end
         end
 
         function latex = GreekToLaTeX(text)
