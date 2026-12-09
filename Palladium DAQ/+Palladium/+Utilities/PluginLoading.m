@@ -660,8 +660,11 @@ classdef PluginLoading
 
                     instOut{ii} = instSpec;
                 end
-                % convert cell->struct array for JSON encoding
-                preset.Instruments = vertcat(instOut{:});
+                %Keep as a cell array of structs for JSON encoding (it becomes
+                %a list of objects): the entries don't all have the same
+                %fields (Properties, Controls are only there if the
+                %instrument has any), so they can't be joined into a struct array
+                preset.Instruments = instOut;
             end
 
             %% Plotting Tabs and Windows

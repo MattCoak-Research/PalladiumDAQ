@@ -95,6 +95,26 @@ classdef test_PresetSaveLoad < matlab.unittest.TestCase
             testCase.verifyEqual(tabs(2), tabs(1));
         end
 
+        function InstrumentsWithDifferentSettingsSaveAndLoadTest(testCase)
+            %A MercuryITC and a MercuryIPS together: their saved entries have different fields (the IPS has
+            %Controls, the ITC doesn't, or the like), which made Save Preset fail concatenating them
+            pd = testCase.Programme;
+            pd.AddInstrument("MercuryITC", ConnectionType="Debug");
+            pd.AddInstrument("MercuryIPS", ConnectionType="Debug");
+
+            path = testCase.save("Instruments.json");
+
+            data = jsondecode(fileread(path));
+            entries = data.Instruments;
+            if isstruct(entries), entries = num2cell(entries); end     %jsondecode gives a cell array when the entries' fields differ
+            types = cellfun(@(i) string(i.Type), entries(:));
+            testCase.verifyEqual(types, ["MercuryITC"; "MercuryIPS"]);
+
+            Palladium.Utilities.PluginLoading.ApplyPresetFromJson(pd.Controller, pd.View, path);
+            names = cellfun(@(i) string(i.Name), pd.Controller.InstrumentController.GetInstruments());
+            testCase.verifyNumElements(names, 4, "The preset's two instruments are added to the two already there");
+        end
+
         function BadPresetEntryIsLoggedNotAMATLABWarning(testCase)
             %A bad entry is skipped and logged through the Logger, like the
             %rest of Palladium's warnings - not a MATLAB warning, which the
