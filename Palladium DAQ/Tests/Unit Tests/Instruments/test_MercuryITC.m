@@ -97,7 +97,7 @@ classdef test_MercuryITC < matlab.unittest.TestCase
             settings = instr.GetConnectionSettingsForTest();
 
             testCase.verifyTrue(any(instr.GetSupportedConnectionTypes() == Palladium.Enums.ConnectionType.GPIB));
-            testCase.verifyEqual(Palladium.Core.Instrument.GPIBResourceName(settings.GPIB_BoardIndex, 5, settings.GPIB_SecondaryAddress), "GPIB0::5::1::INSTR");
+            testCase.verifyEqual(Palladium.Core.Instrument.GPIBResourceName(instr.GPIB_BoardIndex, 5, settings.GPIB_SecondaryAddress), "GPIB0::5::1::INSTR");
         end
     end
 

@@ -73,11 +73,10 @@ Follow the [Code and comment conventions](developers/code-conventions.md) for th
 The constructor sets the driver's defaults. It must work with no arguments and with no hardware connected: connecting happens later, when measurements start. In it:
 
 * `DefineSupportedConnectionTypes` lists the connections the instrument supports, from `Debug`, `GPIB`, `Ethernet`, `Serial`, `USB` and `VISA` (always include `Debug`)
-* Set default addresses, such as `GPIB_Address`, and connection settings in `this.ConnectionSettings`:
+* Set default addresses, such as `GPIB_Address` (and `GPIB_BoardIndex`, the GPIB interface board, default 0 - both are GUI settings), and connection settings in `this.ConnectionSettings`:
 
 | Setting | Default | Used for |
 | --- | --- | --- |
-| `GPIB_BoardIndex` | 0 | GPIB interface board |
 | `GPIB_SecondaryAddress` | `[]` (none) | GPIB secondary address, for the few instruments that need one (e.g. 1 for the Mercury iTC) |
 | `GPIB_Terminators` | `["CR/LF", "CR/LF"]` | GPIB read and write terminators |
 | `GPIB_Timeout` | 10 | GPIB timeout, in seconds |

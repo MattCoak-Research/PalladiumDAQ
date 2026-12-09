@@ -40,8 +40,11 @@ classdef(Abstract) Instrument < Palladium.Core.Entity
 
     %% Properties (Public, Set Observable)
     properties(Access = public, SetObservable)
-        %GPIB primary address of the instrument (0-30), set on its front panel. Used (and shown in the GUI) when Connection_Type is GPIB; the interface board is ConnectionSettings.GPIB_BoardIndex.
+        %GPIB primary address of the instrument (0-30), set on its front panel. Used (and shown in the GUI) when Connection_Type is GPIB; the interface board is GPIB_BoardIndex.
         GPIB_Address    (1,1) {mustBeInteger, mustBeBetween(GPIB_Address, 0, 30)} = 0;
+
+        %Index of the GPIB interface board the instrument is connected through (as in the 0 of "GPIB0::18::INSTR"), usually 0. Used (and shown in the GUI) when Connection_Type is GPIB; see the Board Index in NI MAX / Keysight Connection Expert.
+        GPIB_BoardIndex (1,1) {mustBeInteger, mustBeNonnegative} = 0;
 
         %IP address or hostname of the instrument, e.g. '192.168.1.10'. Used (and shown in the GUI) when Connection_Type is Ethernet; the TCP port is ConnectionSettings.Port.
         IP_Address      {mustBeTextScalar}  = '127.0.0.1';
@@ -70,12 +73,12 @@ classdef(Abstract) Instrument < Palladium.Core.Entity
         SimulatedData = [];             %Struct of values a driver stores for its simulated data, e.g. SimulatedData.SourceLevel - see RetrieveSimulatedDataValue
 
         %Connection settings - drivers override individual fields in their
-        %constructors: GPIB_BoardIndex, GPIB_SecondaryAddress ([] for
+        %constructors: GPIB_SecondaryAddress ([] for
         %none), Port (TCP, for Ethernet), GPIB_Terminators (read and
         %write), GPIB_Timeout (s) and SerialSettings (BaudRate, DataBits,
-        %Parity, StopBits, Terminator)
-        ConnectionSettings = struct('GPIB_BoardIndex', 0,...
-            'GPIB_SecondaryAddress', [],...
+        %Parity, StopBits, Terminator). (The GPIB board index is the
+        %GPIB_BoardIndex GUI setting)
+        ConnectionSettings = struct('GPIB_SecondaryAddress', [],...
             'Port', 5025,...
             'GPIB_Terminators', ["CR/LF", "CR/LF"],...
             'GPIB_Timeout', 10,...
@@ -543,19 +546,19 @@ classdef(Abstract) Instrument < Palladium.Core.Entity
 
             switch(this.Connection_Type)
                 case(Palladium.Enums.ConnectionType.Debug)
-                    propertiesToIgnore = {"GPIB_Address", "IP_Address", "Serial_Address", "VISA_Address"};
+                    propertiesToIgnore = {"GPIB_Address", "GPIB_BoardIndex", "IP_Address", "Serial_Address", "VISA_Address"};
                 case(Palladium.Enums.ConnectionType.Ethernet)
-                    propertiesToIgnore = {"GPIB_Address", "Serial_Address", "VISA_Address"};
+                    propertiesToIgnore = {"GPIB_Address", "GPIB_BoardIndex", "Serial_Address", "VISA_Address"};
                 case(Palladium.Enums.ConnectionType.GPIB)
                     propertiesToIgnore = {"IP_Address", "Serial_Address", "VISA_Address"};
                 case(Palladium.Enums.ConnectionType.VISA)
-                    propertiesToIgnore = {"GPIB_Address", "IP_Address", "Serial_Address"};
+                    propertiesToIgnore = {"GPIB_Address", "GPIB_BoardIndex", "IP_Address", "Serial_Address"};
                 case(Palladium.Enums.ConnectionType.Serial)
-                    propertiesToIgnore = {"GPIB_Address", "IP_Address", "VISA_Address"};
+                    propertiesToIgnore = {"GPIB_Address", "GPIB_BoardIndex", "IP_Address", "VISA_Address"};
                 case(Palladium.Enums.ConnectionType.USB)
                     %USB connects through VISA (see OpenUSBConnection), so it uses
                     %the VISA address
-                    propertiesToIgnore = {"GPIB_Address", "IP_Address", "Serial_Address"};
+                    propertiesToIgnore = {"GPIB_Address", "GPIB_BoardIndex", "IP_Address", "Serial_Address"};
                 otherwise
                     error("ShowPropertyError:UnsupportedConnectionType", "%s", "Unsupported connection type: " + this.Connection_Type + ". ConnectionType can be tcpip, gpib, serial, usb, or visa.");
             end
@@ -949,13 +952,20 @@ classdef(Abstract) Instrument < Palladium.Core.Entity
         end
 
         function OpenGPIBConnection(this)
-            %Open a GPIB connection, using GPIB_Address and ConnectionSettings.
-            %Uses GPIB_BoardIndex, GPIB_SecondaryAddress, GPIB_Terminators
-            %and GPIB_Timeout. The VISA resource name is built by
-            %GPIBResourceName
+            %Open a GPIB connection, using GPIB_BoardIndex, GPIB_Address and ConnectionSettings.
+            %Uses GPIB_SecondaryAddress, GPIB_Terminators and
+            %GPIB_Timeout. The VISA resource name is built by
+            %GPIBResourceName. If no resource is found, the error says
+            %whether the board or the address is the likely problem
 
-            this.DeviceHandle = visadev(Palladium.Core.Instrument.GPIBResourceName(this.ConnectionSettings.GPIB_BoardIndex, ...
-                this.GPIB_Address, this.ConnectionSettings.GPIB_SecondaryAddress));
+            resourceName = Palladium.Core.Instrument.GPIBResourceName(this.GPIB_BoardIndex, ...
+                this.GPIB_Address, this.ConnectionSettings.GPIB_SecondaryAddress);
+            try
+                this.DeviceHandle = visadev(resourceName);
+            catch ME
+                error("ConnectError:GPIBResourceNotFound", "%s", Palladium.Core.Instrument.DescribeGPIBFailure(...
+                    resourceName, this.GPIB_BoardIndex, this.GPIB_Address, ME.message));
+            end
             configureTerminator(this.DeviceHandle, this.ConnectionSettings.GPIB_Terminators(1), this.ConnectionSettings.GPIB_Terminators(2));
             this.DeviceHandle.Timeout = this.ConnectionSettings.GPIB_Timeout;%In seconds
         end
@@ -1056,6 +1066,43 @@ classdef(Abstract) Instrument < Palladium.Core.Entity
 
     %% Methods (Static, Public)
     methods (Static, Access = public)
+
+        function msg = DescribeGPIBFailure(resourceName, boardIndex, primaryAddress, originalMessage)
+            %Error message for a failed GPIB connection, saying whether the board index or the address is the likely problem.
+            %Looks at the GPIB resources VISA can see: if none are on this
+            %board, the board index is probably wrong
+            %
+            %Inputs:
+            %   resourceName    - the VISA resource that couldn't be opened
+            %   boardIndex      - the GPIB board index tried
+            %   primaryAddress  - the GPIB address tried
+            %   originalMessage - the error message from visadev
+            %
+            %Outputs:
+            %   msg - the message (string)
+
+            found = strings(0, 1);
+            try
+                list = visadevlist;
+                if ~isempty(list)
+                    found = string(list.ResourceName);
+                end
+            catch
+                %Can't list resources - fall back to a generic message
+            end
+
+            gpibFound = found(startsWith(found, "GPIB"));
+            onBoard = gpibFound(startsWith(gpibFound, "GPIB" + boardIndex + "::"));
+            msg = "Could not open " + resourceName + ". ";
+            if ~isempty(onBoard)
+                msg = msg + "No instrument responded at GPIB address " + primaryAddress + " on board " + boardIndex + ". Instruments found on this board: " + strjoin(onBoard, ", ") + ".";
+            elseif ~isempty(gpibFound)
+                msg = msg + "No GPIB board found with index " + boardIndex + ". GPIB instruments were found on: " + strjoin(gpibFound, ", ") + " - check GPIB_BoardIndex.";
+            else
+                msg = msg + "No GPIB instruments were found on any board (index " + boardIndex + " tried) - check the board index, address, cabling and power.";
+            end
+            msg = msg + newline + "VISA error: " + originalMessage;
+        end
 
         function name = GPIBResourceName(boardIndex, primaryAddress, secondaryAddress)
             %The VISA resource name of a GPIB instrument, e.g. "GPIB0::18::INSTR".

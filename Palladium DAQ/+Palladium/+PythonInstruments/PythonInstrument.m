@@ -225,7 +225,7 @@ classdef PythonInstrument < Palladium.Core.Instrument
                 case(Palladium.Enums.ConnectionType.Ethernet)
                     this.PyInstr.connectTCPIP(py.str(char(this.IP_Address)), int32(this.ConnectionSettings.Port));
                 case(Palladium.Enums.ConnectionType.GPIB)
-                    this.PyInstr.connectGPIB(int32(this.ConnectionSettings.GPIB_BoardIndex), int32(this.GPIB_Address), double(this.ConnectionSettings.GPIB_Timeout));
+                    this.PyInstr.connectGPIB(int32(this.GPIB_BoardIndex), int32(this.GPIB_Address), double(this.ConnectionSettings.GPIB_Timeout));
                 case(Palladium.Enums.ConnectionType.VISA)
                     this.PyInstr.connectVISA(py.str(char(this.VISA_Address)));
                 case(Palladium.Enums.ConnectionType.USB)
