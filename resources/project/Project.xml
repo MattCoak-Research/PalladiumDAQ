@@ -1986,7 +1986,7 @@
                                 </Category>
                             </Info>
                         </File>
-                        <File Location="test_LakeshoreDisabledChannels.m">
+                        <File Location="test_LakeshoreReadingModes.m">
                             <Info>
                                 <Category UUID="FileClassCategory">
                                     <Label UUID="test"/>
