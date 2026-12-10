@@ -101,6 +101,26 @@ classdef test_LakeshoreReadingModes < matlab.unittest.TestCase
             testCase.verifySubstring(headers, "Heater Power");
         end
 
+        function ResistanceColumnsAreNamedTheSameOnEveryModelTest(testCase, Model)
+            %"Ch A Resistance (Ω)", "Ch B Resistance (Ω)", ... whichever model and reading mode
+            instr = testCase.makeInstrument(Model.Driver);
+            [headers, ~] = instr.GetHeaders();
+            expected = "Ch " + Model.Inputs + " Resistance (Ω)";
+            testCase.verifyEqual(headers(contains(headers, "Resistance")), expected);
+
+            for letter = Model.Inputs
+                testCase.setReading(instr, letter, "Resistance");
+            end
+            [headers, ~] = instr.GetHeaders();
+            testCase.verifyEqual(headers(1:numel(Model.Inputs)), expected);
+        end
+
+        function SingleInputModelsNameTheirColumnsLikeTheOthersTest(testCase, SingleInputModel)
+            instr = testCase.makeInstrument(SingleInputModel);
+            [headers, ~] = instr.GetHeaders();
+            testCase.verifyEqual(headers(1:2), ["Channel 1 Temperature (K)", "Ch 1 Resistance (Ω)"]);
+        end
+
         function SingleInputTemperatureRecordsTemperatureAndResistanceTest(testCase, SingleInputModel)
             instr = testCase.makeInstrument(SingleInputModel);
 

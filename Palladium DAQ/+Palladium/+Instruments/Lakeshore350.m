@@ -151,12 +151,12 @@ classdef Lakeshore350 < Palladium.Core.Instrument
             %Disabled. Then the heater power
             %
             %Outputs:
-            %   Headers - Ch_A_Name, "ResChA", Ch_B_Name, "ResChB", and so on
-            %             to "ResChD" (as set by each input's reading), then
+            %   Headers - Ch_A_Name, "Ch A Resistance (Ω)", Ch_B_Name,
+            %             "Ch B Resistance (Ω)", and so on to input D (as set by each input's reading), then
             %             e.g. "Ls350 Heater Power (W)"
             %   Units   - matching units: "K" and "Ω" for each input, then "W"
 
-            allHeaders = [string(this.Ch_A_Name), "ResChA", string(this.Ch_B_Name), "ResChB", string(this.Ch_C_Name), "ResChC", string(this.Ch_D_Name), "ResChD"];
+            allHeaders = [string(this.Ch_A_Name), "Ch A Resistance (Ω)", string(this.Ch_B_Name), "Ch B Resistance (Ω)", string(this.Ch_C_Name), "Ch C Resistance (Ω)", string(this.Ch_D_Name), "Ch D Resistance (Ω)"];
             allUnits = ["K", "Ω", "K", "Ω", "K", "Ω", "K", "Ω"];
 
             %Leave out the columns of Disabled inputs
