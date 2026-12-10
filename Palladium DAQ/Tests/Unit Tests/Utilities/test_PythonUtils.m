@@ -145,6 +145,20 @@ classdef test_PythonUtils < matlab.unittest.TestCase
             testCase.verifyNotEqual(message, "");
         end
 
+        function test_UsePythonExecutable_SlashesDontMatter(testCase)
+            % The Python already loaded, written with the other kind of slash (as in a config file), is the same Python
+            pyrun("import sys");
+            env = pyenv;
+            if ispc
+                otherSlashes = replace(string(env.Executable), "\", "/");
+            else
+                otherSlashes = replace(string(env.Executable), "/", "\");
+            end
+            [success, message] = Palladium.Utilities.PythonUtils.UsePythonExecutable(otherSlashes);
+            testCase.verifyTrue(success, message);
+            testCase.verifyEqual(message, "");
+        end
+
     end
 
     %% Methods (Private)

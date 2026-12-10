@@ -373,7 +373,15 @@ classdef PythonUtils
             success = true;
             message = "";
             env = pyenv;
-            if strcmpi(string(env.Executable), string(executable))
+            %Compare with the slashes made the same (the config can use / and
+            %MATLAB reports \), ignoring case on Windows
+            sameSlashes = @(p) replace(string(p), ["/", "\"], filesep);
+            if ispc
+                sameExecutable = strcmpi(sameSlashes(env.Executable), sameSlashes(executable));
+            else
+                sameExecutable = strcmp(sameSlashes(env.Executable), sameSlashes(executable));
+            end
+            if sameExecutable
                 return
             end
             if string(env.Status) == "Loaded"
