@@ -89,6 +89,27 @@ classdef PluginLoading
                             % Conversion rules
                             if ischar(propVal) || isstring(propVal)
                                 s = char(propVal);
+
+                                %A setting that holds a categorical (e.g. a
+                                %Lakeshore's Ch_A_Reading) is saved as its
+                                %text: convert it back using the categories
+                                %the driver gave it
+                                existing = [];
+                                try
+                                    existing = instr.(propName);
+                                catch
+                                    %Not readable - treated as any other setting
+                                end
+                                if iscategorical(existing)
+                                    value = categorical(string(s), categories(existing));
+                                    if isundefined(value)
+                                        Palladium.Logging.Logger.Log("Warning", "Preset: '" + string(s) + "' is not a valid value for " + string(propName) + " of " + string(instr.Name) + " (it can be: " + strjoin(string(categories(existing)), ", ") + ") - leaving it as it was");
+                                    else
+                                        instr.(propName) = value;
+                                    end
+                                    continue;
+                                end
+
                                 % Try enum lookup: Palladium.Enums.<PropName>.<Value>
                                 try
                                     % Example: Connection_Type => ConnectionType enum class

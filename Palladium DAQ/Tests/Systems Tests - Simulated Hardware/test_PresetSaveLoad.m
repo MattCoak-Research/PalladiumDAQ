@@ -115,6 +115,39 @@ classdef test_PresetSaveLoad < matlab.unittest.TestCase
             testCase.verifyNumElements(names, 4, "The preset's two instruments are added to the two already there");
         end
 
+        function CategoricalSettingsLoadAsCategoricalsTest(testCase)
+            %A Lakeshore's input readings are categoricals. Loaded as plain text, its headers were wrong
+            %(an enabled input missing) and the measurement failed to start
+            pd = testCase.Programme;
+            path = fullfile(testCase.Folder, "Lakeshore.json");
+            writelines("{""Instruments"": [{""Type"": ""Lakeshore350"", ""Properties"": {""Name"": ""Ls350"", ""Connection_Type"": ""Debug"", " + ...
+                """Ch_A_Reading"": ""Disabled"", ""Ch_B_Reading"": ""Resistance"", ""Ch_C_Reading"": ""Disabled"", ""Ch_D_Reading"": ""Temperature"", " + ...
+                """Ch_D_Name"": ""Probe Temperature (K)"", ""ControlChannel"": ""D"", ""HeaterChannel"": ""Ch2""}}]}", path);
+
+            Palladium.Utilities.PluginLoading.ApplyPresetFromJson(pd.Controller, pd.View, path);
+
+            instr = pd.Controller.InstrumentController.GetInstruments();
+            instr = instr{end};
+            testCase.verifyClass(instr.Ch_D_Reading, "categorical");
+            testCase.verifyClass(instr.ControlChannel, "categorical");
+            [headers, ~] = instr.GetHeaders();
+            testCase.verifyEqual(headers, ["Ch B Resistance (Ω)", "Probe Temperature (K)", "Ch D Resistance (Ω)", "Ls350 Heater Power (W)"]);
+        end
+
+        function InvalidCategoricalValueIsLoggedAndSkippedTest(testCase)
+            %A value that isn't one of the categories is logged, and the setting keeps its default
+            pd = testCase.Programme;
+            path = fullfile(testCase.Folder, "BadValue.json");
+            writelines("{""Instruments"": [{""Type"": ""Lakeshore350"", ""Properties"": {""Name"": ""Ls350"", ""Ch_A_Reading"": ""Banana""}}]}", path);
+
+            output = evalc("Palladium.Utilities.PluginLoading.ApplyPresetFromJson(pd.Controller, pd.View, path)");
+
+            testCase.verifySubstring(output, "'Banana' is not a valid value for Ch_A_Reading");
+            instr = pd.Controller.InstrumentController.GetInstruments();
+            instr = instr{end};
+            testCase.verifyEqual(string(instr.Ch_A_Reading), "Temperature");
+        end
+
         function BadPresetEntryIsLoggedNotAMATLABWarning(testCase)
             %A bad entry is skipped and logged through the Logger, like the
             %rest of Palladium's warnings - not a MATLAB warning, which the
