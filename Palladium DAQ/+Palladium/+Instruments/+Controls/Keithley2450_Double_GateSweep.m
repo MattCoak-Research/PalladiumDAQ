@@ -434,6 +434,10 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             %part-way through
             this.ValidateSweepSettings();
 
+            %The front panels' reading buffers, which the resets in Configure*
+            %change - put back when the sweep ends (RestoreActiveBuffers)
+            this.RememberActiveBuffers();
+
             %The instruments' source and measure modes as they are now, for the
             %data file's metadata (they may have been changed since the
             %Palladium instruments last read them, e.g. by the last sweep)
@@ -514,6 +518,7 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             this.Log("Main says: " + respMain);
 
             data = this.PullBufferData(numMeasurements);
+            this.RestoreActiveBuffers();
 
             this.Running = false;
             this.TimeElapsed_s = toc(this.timerVal);
@@ -874,6 +879,7 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             %stopped both instruments and turned their outputs off. No data
             %is read back or plotted, and continuous mode does not start
             %another sweep
+            this.RestoreActiveBuffers();
             this.Running = false;
             this.LastRunAborted = true;
             this.TimeElapsed_s = toc(this.timerVal);
@@ -977,6 +983,19 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             data.Time_2450_Gate = gateCols(3, :);
         end
 
+        function RememberActiveBuffers(this)
+            %Have both instruments note which reading buffer their front panel is using, before the resets in Configure*
+            %put it back to defbuffer1 - see RestoreActiveBuffers
+            instrs = {this.Instrument, this.SecondInstrument};
+            for i = 1:numel(instrs)
+                try
+                    instrs{i}.RememberActiveBuffer();
+                catch err
+                    this.LogWarning("Double Gate Sweep: could not note the front-panel reading buffer of " + instrs{i}.Name + " - it will not be restored after the sweep. Error: " + err.message);
+                end
+            end
+        end
+
         function ReportRunError(this, err)
             %Report an error from a sweep requested in the GUI, which has
             %no caller to pass it to (it is started from a timer, or from
@@ -989,6 +1008,23 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
             end
         end
 
+        function RestoreActiveBuffers(this)
+            %Put both instruments' front panels back on the reading buffer they were showing before the sweep.
+            %The sweep resets them and reads into its own buffers, which left the
+            %display on the sweep's buffer (or defbuffer1 when another was in use)
+            %until it was changed by hand. A failure only warns - the data is
+            %already safe
+            instrs = {this.Instrument, this.SecondInstrument};
+            instrs = instrs(~cellfun(@isempty, instrs));
+            for i = 1:numel(instrs)
+                try
+                    instrs{i}.RestoreActiveBuffer();
+                catch err
+                    this.LogWarning("Double Gate Sweep: could not restore the front-panel reading buffer of " + instrs{i}.Name + ". Error: " + err.message);
+                end
+            end
+        end
+
         function RunFromGUI(this, sweepDetails)
             %Run a sweep requested from the GUI. If it fails, put the GUI
             %back in its ready state (so the Run button is usable again)
@@ -997,6 +1033,7 @@ classdef Keithley2450_Double_GateSweep < Palladium.Core.InstrumentControlBase
                 this.Run(sweepDetails);
             catch err
                 this.Running = false;
+                this.RestoreActiveBuffers();
                 if ~isempty(this.GUIView)
                     this.GUIView.SweepComplete();
                 end
