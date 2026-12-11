@@ -1271,6 +1271,13 @@
                             </Category>
                         </Info>
                     </File>
+                    <File Location="test_MagnetControl.m">
+                        <Info>
+                            <Category UUID="FileClassCategory">
+                                <Label UUID="test"/>
+                            </Category>
+                        </Info>
+                    </File>
                 </File>
                 <File Location="Unit Tests">
                     <Info/>
@@ -1655,6 +1662,13 @@
                                         </Category>
                                     </Info>
                                 </File>
+                                <File Location="RecordingMercuryIPS.m">
+                                    <Info>
+                                        <Category UUID="FileClassCategory">
+                                            <Label UUID="design"/>
+                                        </Category>
+                                    </Info>
+                                </File>
                             </File>
                         </File>
                         <File Location="ZI Testing">
@@ -1987,6 +2001,13 @@
                             </Info>
                         </File>
                         <File Location="test_LakeshoreReadingModes.m">
+                            <Info>
+                                <Category UUID="FileClassCategory">
+                                    <Label UUID="test"/>
+                                </Category>
+                            </Info>
+                        </File>
+                        <File Location="test_MercuryIPSPersistentSwitch.m">
                             <Info>
                                 <Category UUID="FileClassCategory">
                                     <Label UUID="test"/>

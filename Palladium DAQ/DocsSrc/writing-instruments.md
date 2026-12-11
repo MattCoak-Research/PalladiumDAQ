@@ -151,7 +151,7 @@ this.DefineInstrumentControl(Name = "Sweep Control", ClassName = "SweepControlle
 | `SweepController_Ramp` | Ramps an output (such as a magnet's field) to each target, and waits until it gets there | `SetRampingToTarget(target, rate, settings)`, `AbortRamp()`, `CheckRampStatus(...)`, `GetSweepUnitsString()` |
 | `ScanController` | Runs a slow measurement, such as a network analyser scan, over many ticks and saves each scan to its own file | `RunScan()`, `CheckScanComplete()`, `GetCompletedScanData()`, `GetScanHeaders()` |
 | `LakeshoreHeaterControl` | Setpoint, ramp, PID and heater panel for Lake Shore temperature controllers | `CollectHeaterControlSettings()`, and `ApplySettings` (below) |
-| `MagnetController` | Control panel for magnet power supplies | `SetState_Hold()`, `SetState_RampToZero()`, `SetState_RampToSetPoint()`, `SetRampRate_TeslaMin(rate)`, `SetTargetField(field)`, `GatherStatusStructForControlPanel()` |
+| `MagnetController` | Control panel for magnet power supplies | `SetState_Hold()`, `SetState_RampToZero()`, `SetState_RampToSetPoint()`, `SetRampRate_TeslaMin(rate)`, `SetTargetField(field)`, `GatherStatusStructForControlPanel()`. Optional, for a magnet with a persistent switch: a `HasPersistentSwitch` property and `SetSwitchHeater(turnOn)`, which add a heater row (the status struct then gives `SwitchHeaterOn` and `MagnetField_T`); a `FieldLimits_T` property sets the setpoint box's range |
 
 See the drivers that use each control for examples - Keithley2410 for the stepped sweep, MercuryIPS for ramps and the magnet controller, HP_8722ES_NetworkAnalyser for scans, and Lakeshore331 for the heater control.
 

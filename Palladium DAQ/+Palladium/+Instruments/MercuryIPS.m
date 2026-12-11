@@ -33,6 +33,11 @@ classdef MercuryIPS < Palladium.Core.Instrument
         FieldDecimals = 5;
     end
 
+    %% Properties (Private)
+    properties(Access = private)
+        SimulatedSwitchHeaterOn (1,1) logical = false;          %Heater state in SimulationMode, so the Magnet Control can be tried without hardware
+    end
+
     %% Properties (Public)
     properties(Access = public)
         FullName = "Oxford Instruments MercuryiPS";             %Full name, displayed in the GUI
@@ -47,7 +52,12 @@ classdef MercuryIPS < Palladium.Core.Instrument
         %UID of the magnet power supply to address: an axis group, e.g. "GRPZ" (the default) or "GRPX"/"GRPY" on a vector magnet, or a board, e.g. "PSU.M1". GetDeviceCatalog lists them.
         AxisAddress {mustBeTextScalar} = "GRPZ";
 
-        FieldLimits_T (1,2) double = [-16 16];                  %Lowest and highest target field allowed in the Sweep Control, in T
+        FieldLimits_T (1,2) double = [-16 16];                  %Lowest and highest target field allowed in the Sweep Control and Magnet Control, in T
+
+        %true if the magnet has a persistent switch. Shows the switch heater row, with the heater buttons and the magnet (persistent) field, in the Magnet Control, and reads the heater state with each status update. The supply cannot be asked whether a switch is fitted over SCPI, so set this to match the magnet
+        HasPersistentSwitch (1,1) logical = true;
+
+        SwitchTimeFallback_s (1,1) double {mustBeNonnegative} = 60;     %Time the Magnet Control waits after the heater is switched, in s, if the supply's own switch time (SWONT/SWOFT) cannot be read
 
         %Persistent (magnet) field and current columns. The field is the first column, the current follows the output current. Needs a magnet with a persistent switch - without one the reading may give an error on every tick, so turn LogPersistentField off
         LogPersistentField (1,1) logical = true;                %true: record the field in the magnet (SIG:PFLD, as "Magnet (T)" on the front panel) - the assumed field, which differs from the Field (Current Leads) when the magnet is persistent
@@ -140,9 +150,12 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %Read the field, current, ramp rate, set point and ramp status, for the Magnet Control tab.
             %
             %Outputs:
-            %   statusStruct - struct with fields Current_A, Field_T,
-            %                  RampRate_Tmin, SetPoint_T and StatusString (the
-            %                  SweepStatus from GetStatus, e.g. "Hold")
+            %   statusStruct - struct with fields Current_A, Field_T (from the
+            %                  leads' current), RampRate_Tmin, SetPoint_T and
+            %                  StatusString (the SweepStatus from GetStatus, e.g.
+            %                  "Hold"). If HasPersistentSwitch is on, also
+            %                  MagnetField_T (the field in the magnet, SIG:PFLD)
+            %                  and SwitchHeaterOn (logical)
 
             statusStruct.Current_A = this.GetCurrent();
             statusStruct.Field_T = this.GetField();
@@ -151,6 +164,11 @@ classdef MercuryIPS < Palladium.Core.Instrument
 
             status = this.GetStatus();
             statusStruct.StatusString = status.SweepStatus;
+
+            if this.HasPersistentSwitch
+                statusStruct.MagnetField_T = this.GetPersistentField();
+                statusStruct.SwitchHeaterOn = status.SwitchHeaterStatus == "On";
+            end
         end
 
         function rampRate_Amin = GetActualCurrentRampRate(this)
@@ -402,11 +420,15 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %Outputs:
             %   status - struct with fields SweepStatus ("Hold", "Ramping To Set
             %            Point", "Ramping To Zero" or "Clamped") and
-            %            SwitchHeaterStatus ("On" or "Off")
+            %            SwitchHeaterStatus ("On" or "Off", or "No Switch" if
+            %            HasPersistentSwitch is off, when the heater is not read)
 
             if this.SimulationMode
                 status.SweepStatus = "Hold";
-                status.SwitchHeaterStatus = "Off";
+                status.SwitchHeaterStatus = this.SwitchHeaterString(this.SimulatedSwitchHeaterOn);
+                if ~this.HasPersistentSwitch
+                    status.SwitchHeaterStatus = "No Switch";
+                end
                 return;
             end
 
@@ -420,10 +442,10 @@ classdef MercuryIPS < Palladium.Core.Instrument
                     error("MercuryIPS:UnrecognisedRampAction", "%s", "Error parsing MercuryiPS status - ramp action code " + string(actionCode) + " not recognised.");
             end
 
-            if this.GetSwitchHeaterOn()
-                status.SwitchHeaterStatus = "On";
+            if ~this.HasPersistentSwitch
+                status.SwitchHeaterStatus = "No Switch";
             else
-                status.SwitchHeaterStatus = "Off";
+                status.SwitchHeaterStatus = this.SwitchHeaterString(this.GetSwitchHeaterOn());
             end
         end
 
@@ -461,12 +483,32 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %          supply)
 
             if this.SimulationMode
-                isOn = true;
+                isOn = this.SimulatedSwitchHeaterOn;
                 return;
             end
 
             statusStr = this.GetPSUString(this.AxisAddress, "SIG:SWHT");
             isOn = strcmpi(statusStr, "ON");
+        end
+
+        function times = GetSwitchTimes_s(this)
+            %Read how long the switch takes to open and to close, in s (SWONT and SWOFT).
+            %The magnet must not be ramped during these times after the
+            %heater is turned on or off. The supply gives them in ms. If a
+            %time cannot be read, a warning is logged and SwitchTimeFallback_s
+            %is used
+            %
+            %Outputs:
+            %   times - struct with fields On (heater on, switch opening) and
+            %           Off (heater off, switch closing), in s
+
+            if this.SimulationMode
+                times = struct("On", 1, "Off", 1);
+                return;
+            end
+
+            times.On = this.ReadSwitchTime("SWONT");
+            times.Off = this.ReadSwitchTime("SWOFT");
         end
 
         function temperature_K = GetTemperature(this)
@@ -653,10 +695,18 @@ classdef MercuryIPS < Palladium.Core.Instrument
 
         function SetState_RampToSetPoint(this)
             %Start ramping the output to the target field or current (ACTN RTOS).
+            %If the supply is Clamped, puts it into Hold first, since RTOS is
+            %not recognised while clamped. With a persistent switch, note that
+            %while the heater is off this ramps the supply's leads, not the magnet
 
             if this.SimulationMode
                 disp("Magnet ramping to set point");
                 return;
+            end
+
+            if upper(this.GetPSUString(this.AxisAddress, "ACTN")) == "CLMP"
+                this.SetState_Hold();
+                pause(0.1);
             end
 
             this.SetPSUString(this.AxisAddress, "ACTN", "RTOS");
@@ -673,10 +723,30 @@ classdef MercuryIPS < Palladium.Core.Instrument
             this.SetPSUString(this.AxisAddress, "ACTN", "RTOZ");
         end
 
+        function SetSwitchHeater(this, turnOn)
+            %Turn the persistent switch heater on or off (SIG:SWHT), with the instrument's current-match check.
+            %Used by the Magnet Control's heater buttons
+            %
+            %Inputs:
+            %   turnOn - true for on (switch open), false for off (switch closed)
+
+            arguments
+                this
+                turnOn (1,1) logical;
+            end
+
+            if turnOn
+                this.SetSwitchHeaterOn();
+            else
+                this.SetSwitchHeaterOff();
+            end
+        end
+
         function SetSwitchHeaterOff(this)
             %Turn the persistent switch heater off (SIG:SWHT OFF), closing the switch.
 
             if this.SimulationMode
+                this.SimulatedSwitchHeaterOn = false;
                 disp("Switch heater turned OFF (simulated)");
                 return;
             end
@@ -690,6 +760,7 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %current before turning it on
 
             if this.SimulationMode
+                this.SimulatedSwitchHeaterOn = true;
                 disp("Switch heater turned ON (simulated)");
                 return;
             end
@@ -703,6 +774,7 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %opening the switch with them mismatched can quench the magnet
 
             if this.SimulationMode
+                this.SimulatedSwitchHeaterOn = true;
                 disp("Switch heater force-turned ON (simulated)");
                 return;
             end
@@ -953,6 +1025,19 @@ classdef MercuryIPS < Palladium.Core.Instrument
             strVal = string(tokens{end});
         end
 
+        function time_s = ReadSwitchTime(this, noun)
+            %Read SWONT or SWOFT (ms), in s - SwitchTimeFallback_s, with a warning, if it cannot be read.
+            try
+                reply = this.GetPSUString(this.AxisAddress, noun);
+                number = regexp(char(reply), '[-+]?\d+\.?\d*', 'match', 'once');
+                time_s = str2double(number) / 1000;
+                assert(~isnan(time_s) && time_s >= 0, "MercuryIPS:SwitchTimeNotRead", "Could not read a number from the reply %s", reply);
+            catch err
+                time_s = this.SwitchTimeFallback_s;
+                Palladium.Logging.Logger.Log("Warning", this.Name + ": could not read the switch time " + string(noun) + " (" + string(err.message) + ") - waiting " + string(time_s) + " s instead.");
+            end
+        end
+
         function confirmedStr = SetPSUString(this, uid, noun, valueStr)
             %Set a text DEV:<uid>:PSU:<noun> value, e.g. noun = "ACTN", and return the value the supply confirms.
             %
@@ -1036,6 +1121,16 @@ classdef MercuryIPS < Palladium.Core.Instrument
                     error("MercuryIPS:FunctionNotApplicable", "%s", "MercuryiPS - function does not apply to this device (N/A), e.g. a group-only command sent to a board: " + string(originalResponse));
                 case "DENIED"
                     error("MercuryIPS:PermissionDenied", "%s", "MercuryiPS denied permission to change this parameter (DENIED): " + string(originalResponse));
+            end
+        end
+
+        function str = SwitchHeaterString(~, isOn)
+            %"On" or "Off", for the SwitchHeaterStatus of GetStatus.
+
+            if isOn
+                str = "On";
+            else
+                str = "Off";
             end
         end
 
