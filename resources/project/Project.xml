@@ -667,6 +667,20 @@
                                 </Category>
                             </Info>
                         </File>
+                        <File Location="MercuryITCControlPanel.m">
+                            <Info>
+                                <Category UUID="FileClassCategory">
+                                    <Label UUID="design"/>
+                                </Category>
+                            </Info>
+                        </File>
+                        <File Location="MercuryITCController.m">
+                            <Info>
+                                <Category UUID="FileClassCategory">
+                                    <Label UUID="design"/>
+                                </Category>
+                            </Info>
+                        </File>
                     </File>
                     <File Location="+Events">
                         <Info/>
@@ -1272,6 +1286,13 @@
                         </Info>
                     </File>
                     <File Location="test_MagnetControl.m">
+                        <Info>
+                            <Category UUID="FileClassCategory">
+                                <Label UUID="test"/>
+                            </Category>
+                        </Info>
+                    </File>
+                    <File Location="test_MercuryITCControl.m">
                         <Info>
                             <Category UUID="FileClassCategory">
                                 <Label UUID="test"/>
@@ -2008,6 +2029,13 @@
                             </Info>
                         </File>
                         <File Location="test_MercuryIPSPersistentSwitch.m">
+                            <Info>
+                                <Category UUID="FileClassCategory">
+                                    <Label UUID="test"/>
+                                </Category>
+                            </Info>
+                        </File>
+                        <File Location="test_MercuryITCLoopControl.m">
                             <Info>
                                 <Category UUID="FileClassCategory">
                                     <Label UUID="test"/>

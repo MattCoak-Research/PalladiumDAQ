@@ -11,8 +11,9 @@ classdef MercuryITC < Palladium.Core.Instrument
     %
     %The temperature control loops can be driven from scripts or sequences -
     %`SetTemperatureSetpoint`, `SetPIDValues`, `EnablePIDControl`,
-    %`AssignHeaterToLoop` and so on - but there is no Instrument Control tab
-    %for them.
+    %`AssignHeaterToLoop` and so on - or from the Temperature Control tab,
+    %which mirrors the front panel's Control Loop Configuration screen (sensor,
+    %heater, gas flow, set point and PID, each with an Auto/Manual toggle).
     %
     %The Mercury iTC connects over Ethernet (always port 7020), RS-232 / USB
     %(Serial, set to 115200 baud here) or GPIB (with the optional GPIB board;
@@ -53,6 +54,7 @@ classdef MercuryITC < Palladium.Core.Instrument
         Channel_7_Alias (1,1) string = "";                      %Optional label for column 7, used in its data column header in place of the device address. Blank for none.
         Channel_8_Name (1,1) string = "Default";                %Device address logged in column 8, or "Default" to fill it from the device catalogue
         Channel_8_Alias (1,1) string = "";                      %Optional label for column 8, used in its data column header in place of the device address. Blank for none.
+        FlowAutoUsesManualAuto (1,1) logical = false;           %true for an instrument on Cryosys 1.0.11 or older, whose gas flow mode (LOOP:FAUT) is set as Manual/Auto instead of OFF/ON
     end
 
     %% Properties (Private)
@@ -60,6 +62,9 @@ classdef MercuryITC < Palladium.Core.Instrument
         DeviceCatalogue string = strings(1, 0);                 %Addresses of the devices found on the instrument, read by GetDeviceCatalogue when connecting
         WarnedUnits string = strings(1, 0);                     %Units in replies that weren't recognised, already warned about (see UnitMultiplier)
         HeaterMaxPower = dictionary(strings(0, 1), zeros(0, 1));    %Maximum power (PMAX, W) of each heater read so far, by device address, so it is only read once per connection (see GetHeaterMaxPower)
+
+        %Control loop settings in SimulationMode, so the Temperature Control tab can be tried without hardware
+        SimulatedLoop = struct("HeaterAuto", true, "HeaterPercent", 0.14, "FlowAuto", false, "FlowPercent", 7, "SetPointSweep", false, "SetPoint_K", 1.5, "PIDAuto", true, "P", 100, "I", 0.1, "D", 0);
     end
 
     %% Constructor
@@ -85,6 +90,9 @@ classdef MercuryITC < Palladium.Core.Instrument
             this.ConnectionSettings.SerialSettings.BaudRate = 115200;
             this.ConnectionSettings.SerialSettings.StopBits = 1;
             this.ConnectionSettings.SerialSettings.Terminator = "LF";
+
+            %The Temperature Control tab: the loop settings of a temperature sensor, as on the front panel
+            this.DefineInstrumentControl(Name = "Temperature Control", ClassName = "MercuryITCController", TabName = "Temperature Control", EnabledByDefault = true);
         end
     end
 
@@ -149,6 +157,7 @@ classdef MercuryITC < Palladium.Core.Instrument
             end
 
             if this.SimulationMode
+                this.SimulatedLoop.HeaterAuto = false;
                 disp("PID control disabled on " + string(deviceAddress));
                 return;
             end
@@ -169,6 +178,7 @@ classdef MercuryITC < Palladium.Core.Instrument
             end
 
             if this.SimulationMode
+                this.SimulatedLoop.HeaterAuto = true;
                 disp("PID control enabled on " + string(deviceAddress));
                 return;
             end
@@ -277,6 +287,53 @@ classdef MercuryITC < Palladium.Core.Instrument
             idnString = this.ReadValue("*IDN?", "");
         end
 
+        function status = GetLoopStatus(this, deviceAddress)
+            %Read the settings of a temperature sensor's control loop, as on the front panel's Control Loop Configuration screen.
+            %The Heat and Flow values are the manual setting (HSET, FSET) in
+            %manual mode, and the loop's actual output in automatic mode
+            %(the heater's power as % of its maximum, the gas valve's
+            %opening); NaN if no heater or gas board is assigned or it cannot
+            %be read
+            %
+            %Inputs:
+            %   deviceAddress - the temperature sensor's address, e.g. "DEV:MB1.T1:TEMP"
+            %
+            %Outputs:
+            %   status - struct with fields HeaterAuto, HeaterPercent, FlowAuto,
+            %            FlowPercent, SetPointSweep (true if the set point
+            %            follows the sweep table), SetPoint_K, PIDAuto (true if
+            %            PID values come from the PID table), P, I and D
+
+            arguments
+                this;
+                deviceAddress {mustBeTextScalar};
+            end
+
+            if this.SimulationMode
+                status = this.SimulatedLoop;
+                return;
+            end
+
+            status.HeaterAuto = strcmpi(this.GetLoopString(deviceAddress, "ENAB"), "ON");
+            status.FlowAuto = any(strcmpi(this.GetLoopString(deviceAddress, "FAUT"), ["ON", "AUTO"]));
+            status.SetPointSweep = strcmpi(this.GetLoopString(deviceAddress, "SWMD"), "SWP");
+            status.PIDAuto = strcmpi(this.GetLoopString(deviceAddress, "PIDT"), "ON");
+            status.SetPoint_K = this.GetLoopValue(deviceAddress, "TSET");
+            [status.P, status.I, status.D] = this.GetPIDValues(deviceAddress);
+
+            if status.HeaterAuto
+                status.HeaterPercent = this.LoopOutputPercent(deviceAddress, "HTR");
+            else
+                status.HeaterPercent = this.GetLoopValue(deviceAddress, "HSET");
+            end
+
+            if status.FlowAuto
+                status.FlowPercent = this.LoopOutputPercent(deviceAddress, "AUX");
+            else
+                status.FlowPercent = this.GetLoopValue(deviceAddress, "FSET");
+            end
+        end
+
         function isEnabled = GetPIDControlEnabled(this, deviceAddress)
             %Read whether a temperature sensor's control loop is in automatic (PID) mode.
             %
@@ -292,7 +349,7 @@ classdef MercuryITC < Palladium.Core.Instrument
             end
 
             if this.SimulationMode
-                isEnabled = false;
+                isEnabled = this.SimulatedLoop.HeaterAuto;
                 return;
             end
 
@@ -316,9 +373,9 @@ classdef MercuryITC < Palladium.Core.Instrument
             end
 
             if this.SimulationMode
-                P = 0;
-                I = 0;
-                D = 0;
+                P = this.SimulatedLoop.P;
+                I = this.SimulatedLoop.I;
+                D = this.SimulatedLoop.D;
                 return;
             end
 
@@ -384,6 +441,16 @@ classdef MercuryITC < Palladium.Core.Instrument
             value = this.ParseSignalResponse(resultString);
         end
 
+        function addresses = GetTemperatureSensorAddresses(this)
+            %Addresses of the temperature sensors found in the device catalogue, e.g. ["DEV:MB1.T1:TEMP", "DEV:DB6.T1:TEMP"].
+            %The catalogue is read when connecting. Empty before then
+            %
+            %Outputs:
+            %   addresses - a row of addresses
+
+            addresses = this.DeviceCatalogue(endsWith(this.DeviceCatalogue, ":TEMP"));
+        end
+
         function setpoint_K = GetTemperatureSetpoint(this, deviceAddress)
             %Read the temperature setpoint of a temperature sensor's control loop.
             %
@@ -399,7 +466,7 @@ classdef MercuryITC < Palladium.Core.Instrument
             end
 
             if this.SimulationMode
-                setpoint_K = 0;
+                setpoint_K = this.SimulatedLoop.SetPoint_K;
                 return;
             end
 
@@ -458,6 +525,124 @@ classdef MercuryITC < Palladium.Core.Instrument
             resultString = string(this.QueryString(string(readPrefix) + string(command)));
         end
 
+        function SetFlowAuto(this, deviceAddress, isAuto)
+            %Switch a control loop's gas flow between automatic (the loop drives the valve) and manual (LOOP:FAUT).
+            %Sent as ON/OFF, or AUTO/MANUAL if FlowAutoUsesManualAuto is set
+            %
+            %Inputs:
+            %   deviceAddress - the temperature sensor's address, e.g. "DEV:MB1.T1:TEMP"
+            %   isAuto        - true for automatic, false for manual
+
+            arguments
+                this;
+                deviceAddress {mustBeTextScalar};
+                isAuto (1,1) logical;
+            end
+
+            if this.SimulationMode
+                this.SimulatedLoop.FlowAuto = isAuto;
+                return;
+            end
+
+            if this.FlowAutoUsesManualAuto
+                words = ["MANUAL", "AUTO"];
+            else
+                words = ["OFF", "ON"];
+            end
+            this.SetLoopString(deviceAddress, "FAUT", words(double(isAuto) + 1));
+        end
+
+        function SetFlowPercent(this, deviceAddress, flow_percent)
+            %Set a control loop's manual gas flow, in % (LOOP:FSET), and check it was set.
+            %Used while the flow is in manual mode
+            %
+            %Inputs:
+            %   deviceAddress - the temperature sensor's address, e.g. "DEV:MB1.T1:TEMP"
+            %   flow_percent  - the valve opening, 0 to 100
+
+            arguments
+                this;
+                deviceAddress {mustBeTextScalar};
+                flow_percent (1,1) double {mustBeInRange(flow_percent, 0, 100)};
+            end
+
+            if this.SimulationMode
+                this.SimulatedLoop.FlowPercent = flow_percent;
+                return;
+            end
+
+            achieved = this.SetLoopValue(deviceAddress, "FSET", flow_percent);
+            assert(abs(achieved - flow_percent) <= 0.01, "MercuryITC:FlowNotSet", "%s", "Failed to set the gas flow on " + string(deviceAddress) + ". Requested " + num2str(flow_percent) + " %, achieved " + num2str(achieved) + " %.");
+        end
+
+        function SetHeaterPercent(this, deviceAddress, heater_percent)
+            %Set a control loop's manual heater power, in % (LOOP:HSET), and check it was set.
+            %Used while the loop is in manual mode (PID control off)
+            %
+            %Inputs:
+            %   deviceAddress  - the temperature sensor's address, e.g. "DEV:MB1.T1:TEMP"
+            %   heater_percent - the heater power, 0 to 100
+
+            arguments
+                this;
+                deviceAddress {mustBeTextScalar};
+                heater_percent (1,1) double {mustBeInRange(heater_percent, 0, 100)};
+            end
+
+            if this.SimulationMode
+                this.SimulatedLoop.HeaterPercent = heater_percent;
+                return;
+            end
+
+            achieved = this.SetLoopValue(deviceAddress, "HSET", heater_percent);
+            assert(abs(achieved - heater_percent) <= 0.01, "MercuryITC:HeaterPercentNotSet", "%s", "Failed to set the heater power on " + string(deviceAddress) + ". Requested " + num2str(heater_percent) + " %, achieved " + num2str(achieved) + " %.");
+        end
+
+        function SetPIDAuto(this, deviceAddress, isAuto)
+            %Switch where a control loop takes its PID values from: the PID table (automatic) or the P, I and D set on the loop (manual) (LOOP:PIDT).
+            %
+            %Inputs:
+            %   deviceAddress - the temperature sensor's address, e.g. "DEV:MB1.T1:TEMP"
+            %   isAuto        - true for the PID table, false for the loop's own values
+
+            arguments
+                this;
+                deviceAddress {mustBeTextScalar};
+                isAuto (1,1) logical;
+            end
+
+            if this.SimulationMode
+                this.SimulatedLoop.PIDAuto = isAuto;
+                return;
+            end
+
+            words = ["OFF", "ON"];
+            this.SetLoopString(deviceAddress, "PIDT", words(double(isAuto) + 1));
+        end
+
+        function SetPIDValue(this, deviceAddress, term, value)
+            %Set one of a control loop's PID values (LOOP:P, LOOP:I or LOOP:D).
+            %
+            %Inputs:
+            %   deviceAddress - the temperature sensor's address, e.g. "DEV:MB1.T1:TEMP"
+            %   term          - "P", "I" or "D"
+            %   value         - proportional band in K (P), integral or derivative action time in minutes (I, D)
+
+            arguments
+                this;
+                deviceAddress {mustBeTextScalar};
+                term (1,1) string {mustBeMember(term, ["P", "I", "D"])};
+                value (1,1) double {mustBeNonnegative};
+            end
+
+            if this.SimulationMode
+                this.SimulatedLoop.(term) = value;
+                return;
+            end
+
+            this.SetLoopValue(deviceAddress, term, value);
+        end
+
         function SetPIDValues(this, deviceAddress, P, I, D)
             %Set the PID values of a temperature sensor's control loop.
             %
@@ -476,6 +661,9 @@ classdef MercuryITC < Palladium.Core.Instrument
             end
 
             if this.SimulationMode
+                this.SimulatedLoop.P = P;
+                this.SimulatedLoop.I = I;
+                this.SimulatedLoop.D = D;
                 disp("PID values on " + string(deviceAddress) + " set to P=" + num2str(P) + ", I=" + num2str(I) + ", D=" + num2str(D));
                 return;
             end
@@ -483,6 +671,28 @@ classdef MercuryITC < Palladium.Core.Instrument
             this.SetLoopValue(deviceAddress, "P", P);
             this.SetLoopValue(deviceAddress, "I", I);
             this.SetLoopValue(deviceAddress, "D", D);
+        end
+
+        function SetSetpointSweep(this, deviceAddress, useSweep)
+            %Switch a control loop's set point between a fixed value and the sweep table (LOOP:SWMD FIX or SWP).
+            %
+            %Inputs:
+            %   deviceAddress - the temperature sensor's address, e.g. "DEV:MB1.T1:TEMP"
+            %   useSweep      - true to follow the sweep table, false for the fixed set point
+
+            arguments
+                this;
+                deviceAddress {mustBeTextScalar};
+                useSweep (1,1) logical;
+            end
+
+            if this.SimulationMode
+                this.SimulatedLoop.SetPointSweep = useSweep;
+                return;
+            end
+
+            words = ["FIX", "SWP"];
+            this.SetLoopString(deviceAddress, "SWMD", words(double(useSweep) + 1));
         end
 
         function SetTemperatureSetpoint(this, deviceAddress, setpoint_K)
@@ -501,6 +711,7 @@ classdef MercuryITC < Palladium.Core.Instrument
             end
 
             if this.SimulationMode
+                this.SimulatedLoop.SetPoint_K = setpoint_K;
                 disp("Temperature setpoint on " + string(deviceAddress) + " set to " + num2str(setpoint_K) + " K");
                 return;
             end
@@ -691,6 +902,22 @@ classdef MercuryITC < Palladium.Core.Instrument
                 unit = "mbar";
             else
                 unit = "??";
+            end
+        end
+
+        function percent = LoopOutputPercent(this, deviceAddress, kind)
+            %The output of the heater (kind "HTR") or gas board (kind "AUX") assigned to a loop, in %, or NaN if none is assigned or it cannot be read.
+            try
+                uid = this.GetLoopString(deviceAddress, kind);
+                if uid == "" || upper(uid) == "NONE"
+                    percent = NaN;
+                elseif kind == "HTR"
+                    percent = this.GetHeaterPowerPercent("DEV:" + uid + ":HTR");
+                else
+                    percent = this.GetSignal("DEV:" + uid + ":AUX", "PERC");
+                end
+            catch
+                percent = NaN;
             end
         end
 
