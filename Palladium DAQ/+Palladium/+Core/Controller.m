@@ -1166,6 +1166,25 @@ classdef Controller < handle
             Palladium.Utilities.PluginLoading.ApplyPresetFromJson(this, view, jsonFilePath);
         end
 
+        function filePath = SavePlotterDebugDump(this, view)
+            %TEMPORARY: write everything known about the plotters to a text file, for tracking down an intermittent plotter fault.
+            %Called by the Plotter Debug button in the GUI's Settings window.
+            %The file goes in a PlotterDebug folder in the user files folder,
+            %named with the date and time. See `PlotterDebugDump`. To be
+            %removed with that button once the fault is fixed
+            %
+            %Inputs:
+            %   view - the View (main GUI)
+            %
+            %Outputs:
+            %   filePath - the file written
+
+            folder = fullfile(this.UserFilesDir, this.UserFolderName, "PlotterDebug");
+            filePath = Palladium.Utilities.PathUtils.CleanPath(fullfile(folder, "PlotterDebug_" + string(datetime("now", Format = "yyyyMMdd_HHmmss")) + ".txt"));
+            Palladium.Utilities.PlotterDebugDump.Write(filePath, this, this.PlottingController.GetRegisteredPlotters(), view);
+            Palladium.Logging.Logger.Log("Info", "Plotter debug dump saved to " + filePath);
+        end
+
         function SavePreset(this, view)
             %Ask the user for a file name, and save the current setup there as a Preset .json file.
             %Called from the GUI's Settings menu. The file dialogue opens in

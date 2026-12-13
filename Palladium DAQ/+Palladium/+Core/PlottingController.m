@@ -90,6 +90,10 @@ classdef PlottingController < handle
             pltr.ApplySettings(plotterSettings);
         end
 
+        function plotters = GetRegisteredPlotters(this)
+            %The plotters updated each tick, as a cell array (for the TEMPORARY plotter debug dump, see Palladium.Utilities.PlotterDebugDump).
+            plotters = this.Plotters;
+        end
         function RegisterPlotterObject(this, pltr, headers)
             %Add a plotter to the list updated each tick, and give it the data column headers.
             %
