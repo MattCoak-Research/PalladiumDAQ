@@ -6,6 +6,12 @@ classdef MercuryIPS < Palladium.Core.Instrument
     %ramps the field through a sequence of target points. The persistent
     %switch heater can be read and set from scripts.
     %
+    %While measuring, the helium and nitrogen levels (from the level meter
+    %board LevelMeterUID) are written to the log file when measurements start
+    %and every 10 minutes after, unless `LogLevelsToLogFile` is off. This is
+    %separate from the optional LogHeliumLevel and LogNitrogenLevel data
+    %columns.
+    %
     %The MercuryiPS uses the same SCPI-like `READ:`/`SET:` protocol as the
     %MercuryITC (see `MercuryITC`), from chapter 10 "Command Reference
     %Guide" of the MercuryiPS Operator's Manual (Issue 14, Mar 2016,
@@ -35,7 +41,13 @@ classdef MercuryIPS < Palladium.Core.Instrument
 
     %% Properties (Private)
     properties(Access = private)
+        LevelLogWarned (1,1) logical = false;                   %true once a failure to read the levels for the log has been reported, so it is reported once
         SimulatedSwitchHeaterOn (1,1) logical = false;          %Heater state in SimulationMode, so the Magnet Control can be tried without hardware
+    end
+
+    %% Properties (Private, readable by tests)
+    properties(Access = {?Palladium.Instruments.MercuryIPS, ?matlab.unittest.TestCase})    %Private, but unit tests can set it to test the 10-minute interval
+        LastLevelLog (1,1) datetime = NaT;                      %When the levels were last written to the log file, NaT before the first time since connecting
     end
 
     %% Properties (Public)
@@ -70,6 +82,8 @@ classdef MercuryIPS < Palladium.Core.Instrument
         LogHeliumLevel (1,1) logical = false;                   %true: also record the helium level (%), read from the level meter board LevelMeterUID
         LogNitrogenLevel (1,1) logical = false;                 %true: also record the nitrogen level (%), read from the level meter board LevelMeterUID
         LogTemperature (1,1) logical = false;                   %true: also record the temperature (K), read from the temperature sensor TemperatureUID
+
+        LogLevelsToLogFile (1,1) logical = true;                %true: write the helium and nitrogen levels (%) to the log file when measurements start, and every 10 minutes after (read from the level meter board LevelMeterUID). A level that cannot be read is reported once; turn this off for a supply with no level meter board
 
         LevelMeterUID {mustBeTextScalar} = "DB1.L1";            %UID of the level meter board, e.g. "DB1.L1". GetDeviceCatalog lists them (type LVL)
         TemperatureUID {mustBeTextScalar} = "MB1.T1";           %UID of the temperature sensor, e.g. "MB1.T1" (motherboard) or "DB4.T1". GetDeviceCatalog lists them (type TEMP)
@@ -606,6 +620,8 @@ classdef MercuryIPS < Palladium.Core.Instrument
             if this.LogTemperature
                 dataRow(end+1) = this.GetTemperature();
             end
+
+            this.LogLevelsIfDue();
         end
 
         function resultString = ReadValue(this, command, readPrefix)
@@ -891,6 +907,17 @@ classdef MercuryIPS < Palladium.Core.Instrument
 
     end
 
+    %% Methods (Protected)
+    methods (Access = protected)
+
+        function OnConnected(this)
+            %Reset the level logging, so the levels are written to the log file on the first reading after connecting (see LogLevelsToLogFile).
+            this.LastLevelLog = NaT;
+            this.LevelLogWarned = false;
+        end
+
+    end
+
     %% Methods (Private)
     methods (Access = private)
 
@@ -1014,6 +1041,38 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 tf = abs(actualRate_Tmin) < 0.95 * abs(requestedRate_Tmin);
             catch
                 tf = false;
+            end
+        end
+
+        function LogLevelsIfDue(this)
+            %Write the helium and nitrogen levels to the log file if it is the first reading since connecting, or 10 minutes since the last time (LogLevelsToLogFile).
+            %Does nothing in SimulationMode. A level that cannot be read is
+            %shown as "unavailable", with a warning the first time, and the
+            %measurements carry on
+
+            if ~this.LogLevelsToLogFile || this.SimulationMode
+                return;
+            end
+            if ~isnat(this.LastLevelLog) && datetime("now") - this.LastLevelLog < minutes(10)
+                return;
+            end
+            this.LastLevelLog = datetime("now");        %Before reading, so a failure is not retried every tick
+
+            helium = this.LevelForLog(@this.GetHeliumLevel);
+            nitrogen = this.LevelForLog(@this.GetNitrogenLevel);
+            Palladium.Logging.Logger.Log("Info", this.Name + ": helium level " + helium + ", nitrogen level " + nitrogen);
+        end
+
+        function text = LevelForLog(this, readFcn)
+            %A level read by readFcn as text for the log, e.g. "63.2 %" - or "unavailable" if it cannot be read, warning the first time.
+            try
+                text = sprintf("%.1f %%", readFcn());
+            catch err
+                text = "unavailable";
+                if ~this.LevelLogWarned
+                    this.LevelLogWarned = true;
+                    Palladium.Logging.Logger.Log("Warning", this.Name + ": could not read a level for the log file (" + string(err.message) + "). Check LevelMeterUID, or turn LogLevelsToLogFile off if there is no level meter board.");
+                end
             end
         end
 
