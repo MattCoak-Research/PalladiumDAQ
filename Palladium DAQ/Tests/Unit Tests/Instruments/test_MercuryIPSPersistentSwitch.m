@@ -39,6 +39,20 @@ classdef test_MercuryIPSPersistentSwitch < matlab.unittest.TestCase
             testCase.verifyError(@() instr.SetSwitchHeater(true), "MercuryIPS:InvalidResponse");
         end
 
+        function UnreadableNumberReplyNamesTheReplyTest(testCase)
+            %A text reply where a number was expected (e.g. a misplaced ON) should say which reply, not just the bare text
+            [instr, connection] = testCase.makeInstrument();
+            connection.QueryResponses("READ:DEV:GRPZ:PSU:SIG:PFLD") = "STAT:DEV:GRPZ:PSU:SIG:PFLD:ON";
+
+            try
+                instr.GetPersistentField();
+                testCase.verifyFail("Expected an error");
+            catch err
+                testCase.verifyEqual(string(err.identifier), "MercuryIPS:SIValueParseFailed");
+                testCase.verifySubstring(string(err.message), "STAT:DEV:GRPZ:PSU:SIG:PFLD:ON");
+            end
+        end
+
         function StatusStructHasMagnetFieldAndHeaterTest(testCase)
             [instr, connection] = testCase.makeInstrument();
             testCase.setReplies(connection, ACTN="HOLD", SWHT="OFF", PFLD="7.5000T", FLD="0.0012T");

@@ -1048,7 +1048,12 @@ classdef MercuryIPS < Palladium.Core.Instrument
             end
 
             %Case 3 - number and unit concatenated into a single token
-            value = this.ParseSIPrefixedValue(lastToken);
+            try
+                value = this.ParseSIPrefixedValue(lastToken);
+            catch
+                %Say which reply it was (it names the value that was read) - the bare token alone does not show where it came from
+                error("MercuryIPS:SIValueParseFailed", "%s", "Could not read a number from the supply's reply: " + string(responseString));
+            end
         end
 
         function value = ParseSIPrefixedValue(this, valueString)
