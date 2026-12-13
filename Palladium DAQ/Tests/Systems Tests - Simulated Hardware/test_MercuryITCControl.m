@@ -148,6 +148,94 @@ classdef test_MercuryITCControl < matlab.unittest.TestCase
             testCase.verifyEqual(string(ps.SensorDropDown.Enable), "off");
         end
 
+        function QuickSweepStartsARampAndShowsItTest(testCase)
+            %Simulated set point starts at 1.5 K: ramp to 5 K in 10 minutes
+            [instr, cont] = testCase.addITC();
+            sensor = instr.GetTemperatureSensorAddresses();
+
+            cont.QuickRampStartRequested([], Palladium.Events.ValueChangedEventData(struct("Target_K", 5, "Time_min", 10)));
+
+            s = instr.GetLoopStatus(sensor(1));
+            testCase.verifyTrue(s.RampEnabled);
+            testCase.verifyEqual(s.RampRate_KPerMin, 0.35, AbsTol=1e-9);
+            ps = testCase.panelState(cont);
+            testCase.verifySubstring(string(ps.QuickStatusLabel.Text), "Ramping to 5.0000 K");
+            testCase.verifyEqual(string(ps.QuickStopButton.Enable), "on");
+        end
+
+        function QuickSweepStopHoldsTheSetpointTest(testCase)
+            [instr, cont] = testCase.addITC();
+            sensor = instr.GetTemperatureSensorAddresses();
+            cont.QuickRampStartRequested([], Palladium.Events.ValueChangedEventData(struct("Target_K", 5, "Time_min", 10)));
+
+            cont.QuickRampStopRequested([], []);
+
+            testCase.verifyFalse(instr.GetLoopStatus(sensor(1)).RampEnabled);
+            ps = testCase.panelState(cont);
+            testCase.verifyEqual(string(ps.QuickStatusLabel.Text), "");
+            testCase.verifyEqual(string(ps.QuickStopButton.Enable), "off");
+        end
+
+        function QuickSweepFinishesAtTheTargetAndTurnsRampModeOffTest(testCase)
+            [instr, cont] = testCase.addITC();
+            sensor = instr.GetTemperatureSensorAddresses();
+            cont.QuickRampStartRequested([], Palladium.Events.ValueChangedEventData(struct("Target_K", 2.5, "Time_min", 0.03)));
+            pause(2.5);
+
+            cont.UpdateData();
+
+            s = instr.GetLoopStatus(sensor(1));
+            testCase.verifyFalse(s.RampEnabled, "Ramp mode is turned off so later changes are not ramped");
+            testCase.verifyEqual(s.SetPoint_K, 2.5, AbsTol=1e-9);
+            ps = testCase.panelState(cont);
+            testCase.verifySubstring(string(ps.QuickStatusLabel.Text), "Reached 2.5000 K");
+        end
+
+        function ChangingTheSetpointDuringAQuickRampEndsItTest(testCase)
+            [instr, cont] = testCase.addITC();
+            sensor = instr.GetTemperatureSensorAddresses();
+            cont.QuickRampStartRequested([], Palladium.Events.ValueChangedEventData(struct("Target_K", 5, "Time_min", 10)));
+
+            cont.SetPointValueChanged([], Palladium.Events.ValueChangedEventData(3));
+
+            s = instr.GetLoopStatus(sensor(1));
+            testCase.verifyFalse(s.RampEnabled);
+            testCase.verifyEqual(s.SetPoint_K, 3);
+        end
+
+        function QuickSweepNeedsStartLikeTheRestOfThePanelTest(testCase)
+            pd = testCase.Programme;
+            instr = pd.AddInstrument("MercuryITC", ConnectionType="Debug");
+            cont = instr.GetRegisteredControlObjectsFromName("Temperature Control");
+            cont = cont(1);
+            ps = testCase.panelState(cont);
+            for control = [ps.QuickStartButton, ps.QuickStopButton, ps.QuickTargetEditField, ps.QuickTimeEditField]
+                testCase.verifyEqual(string(control.Enable), "off");
+            end
+
+            instr.Connect();
+            cont.MeasurementsStarted([], []);
+            cont.UpdateData();
+            ps = testCase.panelState(cont);
+            testCase.verifyEqual(string(ps.QuickStartButton.Enable), "on");
+            testCase.verifyEqual(string(ps.QuickTargetEditField.Enable), "on");
+            testCase.verifyEqual(string(ps.QuickStopButton.Enable), "off", "Nothing to stop yet");
+        end
+
+        function PressingStartRampSendsTheBoxValuesTest(testCase)
+            [instr, cont] = testCase.addITC();
+            sensor = instr.GetTemperatureSensorAddresses();
+            ps = testCase.panelState(cont);
+            ps.QuickTargetEditField.Value = 4;
+            ps.QuickTimeEditField.Value = 5;
+
+            ps.QuickStartButton.ButtonPushedFcn(ps.QuickStartButton, []);
+
+            s = instr.GetLoopStatus(sensor(1));
+            testCase.verifyTrue(s.RampEnabled);
+            testCase.verifyEqual(s.RampRate_KPerMin, (4 - 1.5) / 5, AbsTol=1e-9);
+        end
+
         function SensorDropDownOffersTheCatalogueAndSwitchesTest(testCase)
             [~, cont] = testCase.addITC();
             ps = testCase.panelState(cont);

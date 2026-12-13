@@ -64,7 +64,7 @@ classdef MercuryITC < Palladium.Core.Instrument
         HeaterMaxPower = dictionary(strings(0, 1), zeros(0, 1));    %Maximum power (PMAX, W) of each heater read so far, by device address, so it is only read once per connection (see GetHeaterMaxPower)
 
         %Control loop settings in SimulationMode, so the Temperature Control tab can be tried without hardware
-        SimulatedLoop = struct("HeaterAuto", true, "HeaterPercent", 0.14, "FlowAuto", false, "FlowPercent", 7, "SetPointSweep", false, "SetPoint_K", 1.5, "PIDAuto", true, "P", 100, "I", 0.1, "D", 0);
+        SimulatedLoop = struct("HeaterAuto", true, "HeaterPercent", 0.14, "FlowAuto", false, "FlowPercent", 7, "SetPointSweep", false, "SetPoint_K", 1.5, "PIDAuto", true, "P", 100, "I", 0.1, "D", 0, "RampEnabled", false, "RampRate_KPerMin", 1, "RampTarget_K", 1.5, "RampFrom_K", 1.5, "RampStarted", NaT);
     end
 
     %% Constructor
@@ -302,7 +302,10 @@ classdef MercuryITC < Palladium.Core.Instrument
             %   status - struct with fields HeaterAuto, HeaterPercent, FlowAuto,
             %            FlowPercent, SetPointSweep (true if the set point
             %            follows the sweep table), SetPoint_K, PIDAuto (true if
-            %            PID values come from the PID table), P, I and D
+            %            PID values come from the PID table), P, I and D,
+            %            RampEnabled (true if ramp mode is on, so set point
+            %            changes happen at RampRate_KPerMin; false and NaN if
+            %            the instrument can't say, e.g. older firmware)
 
             arguments
                 this;
@@ -310,6 +313,13 @@ classdef MercuryITC < Palladium.Core.Instrument
             end
 
             if this.SimulationMode
+                %A simulated ramp moves the set point at its rate until it reaches its target
+                if this.SimulatedLoop.RampEnabled
+                    elapsed = minutes(datetime("now") - this.SimulatedLoop.RampStarted);
+                    start = this.SimulatedLoop.RampFrom_K;
+                    target = this.SimulatedLoop.RampTarget_K;
+                    this.SimulatedLoop.SetPoint_K = start + sign(target - start) * min(abs(target - start), this.SimulatedLoop.RampRate_KPerMin * elapsed);
+                end
                 status = this.SimulatedLoop;
                 return;
             end
@@ -319,6 +329,13 @@ classdef MercuryITC < Palladium.Core.Instrument
             status.SetPointSweep = strcmpi(this.GetLoopString(deviceAddress, "SWMD"), "SWP");
             status.PIDAuto = strcmpi(this.GetLoopString(deviceAddress, "PIDT"), "ON");
             status.SetPoint_K = this.GetLoopValue(deviceAddress, "TSET");
+            try
+                status.RampEnabled = strcmpi(this.GetLoopString(deviceAddress, "RENA"), "ON");
+                status.RampRate_KPerMin = this.GetLoopValue(deviceAddress, "RSET");
+            catch
+                status.RampEnabled = false;
+                status.RampRate_KPerMin = NaN;
+            end
             [status.P, status.I, status.D] = this.GetPIDValues(deviceAddress);
 
             if status.HeaterAuto
@@ -673,6 +690,31 @@ classdef MercuryITC < Palladium.Core.Instrument
             this.SetLoopValue(deviceAddress, "D", D);
         end
 
+        function SetRampEnabled(this, deviceAddress, isEnabled)
+            %Turn a control loop's ramp mode on or off (LOOP:RENA ON or OFF).
+            %In ramp mode a change of the set point happens at the ramp
+            %rate (LOOP:RSET), starting from the current set point, instead
+            %of at once. Needs firmware 1.4.40 or later
+            %
+            %Inputs:
+            %   deviceAddress - the temperature sensor's address, e.g. "DEV:MB1.T1:TEMP"
+            %   isEnabled     - true for ramp mode, false for the set point to change at once
+
+            arguments
+                this;
+                deviceAddress {mustBeTextScalar};
+                isEnabled (1,1) logical;
+            end
+
+            if this.SimulationMode
+                this.SimulatedLoop.RampEnabled = isEnabled;
+                return;
+            end
+
+            words = ["OFF", "ON"];
+            this.SetLoopString(deviceAddress, "RENA", words(double(isEnabled) + 1));
+        end
+
         function SetSetpointSweep(this, deviceAddress, useSweep)
             %Switch a control loop's set point between a fixed value and the sweep table (LOOP:SWMD FIX or SWP).
             %
@@ -743,6 +785,87 @@ classdef MercuryITC < Palladium.Core.Instrument
             end
 
             resultString = char(this.QueryString("SET:" + string(command)));
+        end
+
+        function info = StartTemperatureRamp(this, deviceAddress, target_K, time_min)
+            %Ramp a temperature sensor's set point to a target in a given time, then hold it there.
+            %Switches the set point to Fixed, works out the ramp rate from
+            %the distance between the current set point and the target
+            %(`LOOP:RSET`, K/min), turns ramp mode on (`LOOP:RENA`) and sets
+            %the target (`LOOP:TSET`) - the ramp starts as soon as that is
+            %set, from the current set point. The instrument holds the
+            %target when it gets there; ramp mode stays on until
+            %StopTemperatureRamp or SetRampEnabled(false). The loop needs
+            %a heater and PID control on to follow the set point
+            %
+            %Inputs:
+            %   deviceAddress - the temperature sensor's address, e.g. "DEV:MB1.T1:TEMP"
+            %   target_K      - the temperature to ramp to, in K
+            %   time_min      - the time to take, in minutes (more than 0)
+            %
+            %Outputs:
+            %   info - struct with fields StartSetpoint_K (the set point the ramp starts from),
+            %          Rate_KPerMin (the rate the instrument confirmed) and Duration_min
+            %          (the time that rate takes)
+
+            arguments
+                this;
+                deviceAddress {mustBeTextScalar};
+                target_K (1,1) double {mustBeFinite};
+                time_min (1,1) double {mustBeFinite, mustBePositive};
+            end
+
+            this.SetSetpointSweep(deviceAddress, false);
+            if this.SimulationMode
+                start_K = this.SimulatedLoop.SetPoint_K;
+            else
+                start_K = this.GetLoopValue(deviceAddress, "TSET");
+            end
+
+            distance = abs(target_K - start_K);
+            assert(distance > 1e-3, "MercuryITC:NothingToRamp", "%s", "The set point is already " + num2str(start_K) + " K - there is nothing to ramp to " + num2str(target_K) + " K.");
+            rate = distance / time_min;
+
+            if this.SimulationMode
+                this.SimulatedLoop.RampRate_KPerMin = rate;
+                this.SimulatedLoop.RampFrom_K = start_K;
+                this.SimulatedLoop.RampTarget_K = target_K;
+                this.SimulatedLoop.RampStarted = datetime("now");
+                this.SimulatedLoop.RampEnabled = true;
+                confirmedRate = rate;
+            else
+                %As the manual's steps: the rate, then ramp mode, then the target
+                confirmedRate = this.SetLoopValue(deviceAddress, "RSET", rate);
+                this.SetRampEnabled(deviceAddress, true);
+                this.SetTemperatureSetpoint(deviceAddress, target_K);
+            end
+
+            info = struct("StartSetpoint_K", start_K, "Rate_KPerMin", confirmedRate, "Duration_min", distance / confirmedRate);
+        end
+
+        function StopTemperatureRamp(this, deviceAddress)
+            %Stop a ramp, holding the set point where it has got to, and turn ramp mode off.
+            %Reads the set point, turns ramp mode off and sets the set
+            %point to what was read. Also fine when the ramp has finished
+            %
+            %Inputs:
+            %   deviceAddress - the temperature sensor's address, e.g. "DEV:MB1.T1:TEMP"
+
+            arguments
+                this;
+                deviceAddress {mustBeTextScalar};
+            end
+
+            if this.SimulationMode
+                status = this.GetLoopStatus(deviceAddress);
+                this.SimulatedLoop.RampEnabled = false;
+                this.SimulatedLoop.SetPoint_K = status.SetPoint_K;
+                return;
+            end
+
+            current_K = this.GetLoopValue(deviceAddress, "TSET");
+            this.SetRampEnabled(deviceAddress, false);
+            this.SetTemperatureSetpoint(deviceAddress, current_K);
         end
 
     end

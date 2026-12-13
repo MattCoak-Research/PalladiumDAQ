@@ -117,6 +117,75 @@ classdef test_MercuryITCLoopControl < matlab.unittest.TestCase
             testCase.verifyEqual(s.FlowPercent, 7.5, AbsTol=1e-9);
         end
 
+        function StartTemperatureRampSendsTheCommandsInOrderTest(testCase)
+            %Fixed set point, then the rate, ramp mode on, and the target - as the manual's steps (section 5.7.2)
+            [instr, connection] = testCase.makeInstrument();
+            testCase.setLoopReplies(connection, TSET="2.0000K");
+            connection.QueryResponses("SET:DEV:MB1.T1:TEMP:LOOP:RSET:0.4") = "STAT:SET:DEV:MB1.T1:TEMP:LOOP:RSET:0.4:VALID";
+            connection.QueryResponses("SET:DEV:MB1.T1:TEMP:LOOP:TSET:10") = "STAT:SET:DEV:MB1.T1:TEMP:LOOP:TSET:10:VALID";
+
+            info = instr.StartTemperatureRamp(testCase.Sensor, 10, 20);
+
+            testCase.verifyEqual(connection.QueriedCommands, [ ...
+                "SET:DEV:MB1.T1:TEMP:LOOP:SWMD:FIX", ...
+                "READ:DEV:MB1.T1:TEMP:LOOP:TSET", ...
+                "SET:DEV:MB1.T1:TEMP:LOOP:RSET:0.4", ...
+                "SET:DEV:MB1.T1:TEMP:LOOP:RENA:ON", ...
+                "SET:DEV:MB1.T1:TEMP:LOOP:TSET:10"]);
+            testCase.verifyEqual([info.StartSetpoint_K, info.Rate_KPerMin, info.Duration_min], [2, 0.4, 20], AbsTol=1e-12);
+        end
+
+        function StartTemperatureRampToWhereItIsRefusedTest(testCase)
+            [instr, connection] = testCase.makeInstrument();
+            testCase.setLoopReplies(connection, TSET="5.0000K");
+            testCase.verifyError(@() instr.StartTemperatureRamp(testCase.Sensor, 5, 10), "MercuryITC:NothingToRamp");
+            testCase.verifyError(@() instr.StartTemperatureRamp(testCase.Sensor, 6, 0), "MATLAB:validators:mustBePositive");
+            testCase.verifyFalse(any(contains(connection.QueriedCommands, "RENA")), "Ramp mode is not turned on");
+        end
+
+        function StopTemperatureRampHoldsTheSetpointTest(testCase)
+            [instr, connection] = testCase.makeInstrument();
+            testCase.setLoopReplies(connection, TSET="6.25K");
+            connection.QueryResponses("SET:DEV:MB1.T1:TEMP:LOOP:TSET:6.25") = "STAT:SET:DEV:MB1.T1:TEMP:LOOP:TSET:6.25:VALID";
+
+            instr.StopTemperatureRamp(testCase.Sensor);
+
+            testCase.verifyEqual(connection.QueriedCommands, [ ...
+                "READ:DEV:MB1.T1:TEMP:LOOP:TSET", "SET:DEV:MB1.T1:TEMP:LOOP:RENA:OFF", "SET:DEV:MB1.T1:TEMP:LOOP:TSET:6.25"]);
+        end
+
+        function LoopStatusReadsRampModeTest(testCase)
+            [instr, connection] = testCase.makeInstrument();
+            testCase.setLoopReplies(connection, ENAB="OFF", FAUT="OFF", SWMD="FIX", PIDT="OFF", TSET="1.5000K", P="1", I="1", D="1", HSET="0", FSET="0", RENA="ON", RSET="0.25");
+            s = instr.GetLoopStatus(testCase.Sensor);
+            testCase.verifyTrue(s.RampEnabled);
+            testCase.verifyEqual(s.RampRate_KPerMin, 0.25, AbsTol=1e-12);
+
+            %Firmware without ramp mode: no reply - reported as off, not an error
+            [instr, connection] = testCase.makeInstrument();
+            testCase.setLoopReplies(connection, ENAB="OFF", FAUT="OFF", SWMD="FIX", PIDT="OFF", TSET="1.5000K", P="1", I="1", D="1", HSET="0", FSET="0");
+            s = instr.GetLoopStatus(testCase.Sensor);
+            testCase.verifyFalse(s.RampEnabled);
+            testCase.verifyTrue(isnan(s.RampRate_KPerMin));
+        end
+
+        function SimulatedRampMovesTheSetpointAndStopsTest(testCase)
+            instr = Palladium.Instruments.MercuryITC();
+            instr.Connection_Type = Palladium.Enums.ConnectionType.Debug;
+            instr.Connect();
+            testCase.addTeardown(@() instr.Disconnect());
+
+            info = instr.StartTemperatureRamp(testCase.Sensor, 3, 0.05);    %1.5 K in 3 seconds
+            testCase.verifyEqual(info.Rate_KPerMin, 30, AbsTol=1e-9);
+            testCase.verifyTrue(instr.GetLoopStatus(testCase.Sensor).RampEnabled);
+
+            pause(4);
+            testCase.verifyEqual(instr.GetLoopStatus(testCase.Sensor).SetPoint_K, 3, AbsTol=1e-9);
+
+            instr.StopTemperatureRamp(testCase.Sensor);
+            testCase.verifyFalse(instr.GetLoopStatus(testCase.Sensor).RampEnabled);
+        end
+
         function SensorAddressesComeFromTheCatalogueTest(testCase)
             instr = Palladium.Instruments.MercuryITC();
             instr.Connection_Type = Palladium.Enums.ConnectionType.Debug;
@@ -161,7 +230,7 @@ classdef test_MercuryITCLoopControl < matlab.unittest.TestCase
             arguments
                 ~
                 connection
-                v.ENAB, v.FAUT, v.SWMD, v.PIDT, v.TSET, v.P, v.I, v.D, v.HSET, v.FSET
+                v.ENAB, v.FAUT, v.SWMD, v.PIDT, v.TSET, v.P, v.I, v.D, v.HSET, v.FSET, v.RENA, v.RSET
             end
             p = "DEV:MB1.T1:TEMP:LOOP:";
             for name = string(fieldnames(v))'

@@ -13,12 +13,22 @@ classdef MercuryITCController < Palladium.Core.InstrumentControlBase
     %GetLoopStatus(sensorAddress), EnablePIDControl, DisablePIDControl,
     %SetHeaterPercent, SetFlowAuto, SetFlowPercent, SetSetpointSweep,
     %SetTemperatureSetpoint, SetPIDAuto and SetPIDValue (all taking the
-    %sensor address first).
+    %sensor address first), and for the Quick Sweep section
+    %SetRampEnabled, StartTemperatureRamp and StopTemperatureRamp.
+    %
+    %Quick Sweep ramps the set point to a target in a given time with the
+    %instrument's ramp mode. The controller keeps the ramp it started, to
+    %show the time left, and when the set point reaches the target it turns
+    %ramp mode off (the set point stays at the target), so later set point
+    %changes are not ramped. A change to the set point made here also turns
+    %ramp mode off first, so it takes effect at once, as it did before.
 
     %% Properties (Private)
     properties (Access = private)
         IsRunning = false;          %True while measurements are running: the panel can send commands only then
         SelectedSensor = "";        %Address of the sensor whose loop is shown, e.g. "DEV:MB1.T1:TEMP"
+        QuickRamp = [];             %The ramp Quick Sweep started: struct with Sensor, Target_K, Started (datetime) and Duration_min - empty if none
+        RampModeOn = false;         %True if the instrument said, at the last status read, that the selected loop is in ramp mode
     end
 
     %% Methods (Public)
@@ -52,6 +62,8 @@ classdef MercuryITCController < Palladium.Core.InstrumentControlBase
             this.AddGuardedListener(comp, 'SetPointValueChanged', @(src,evnt)this.SetPointValueChanged(src,evnt));
             this.AddGuardedListener(comp, 'PIDModeChanged', @(src,evnt)this.PIDModeChanged(src,evnt));
             this.AddGuardedListener(comp, 'PIDValueChanged', @(src,evnt)this.PIDValueChanged(src,evnt));
+            this.AddGuardedListener(comp, 'QuickRampStartRequested', @(src,evnt)this.QuickRampStartRequested(src,evnt));
+            this.AddGuardedListener(comp, 'QuickRampStopRequested', @(src,evnt)this.QuickRampStopRequested(src,evnt));
         end
 
         function FlowModeChanged(this, ~, eventData)
@@ -88,6 +100,19 @@ classdef MercuryITCController < Palladium.Core.InstrumentControlBase
             this.ApplyAndRefresh(@() this.Instrument.SetPIDValue(this.SelectedSensor, eventData.Value.Term, eventData.Value.Value));
         end
 
+        function QuickRampStartRequested(this, ~, eventData)
+            %Start pressed in Quick Sweep: ramp the set point to the target in the time given.
+            request = eventData.Value;
+            sensor = this.SelectedSensor;
+            this.ApplyAndRefresh(@() this.StartRamp(sensor, request.Target_K, request.Time_min));
+        end
+
+        function QuickRampStopRequested(this, ~, ~)
+            %Stop pressed in Quick Sweep: hold the set point where it has got to.
+            this.QuickRamp = [];
+            this.ApplyAndRefresh(@() this.Instrument.StopTemperatureRamp(this.SelectedSensor));
+        end
+
         function RemoveControl(this, ~)
             %Delete GUI objects
             delete(this.GUIView);
@@ -102,11 +127,13 @@ classdef MercuryITCController < Palladium.Core.InstrumentControlBase
 
         function SetPointModeChanged(this, ~, eventData)
             %Set point switched to follow the sweep table (true) or be fixed (false).
+            this.EndRampModeIfOn();
             this.ApplyAndRefresh(@() this.Instrument.SetSetpointSweep(this.SelectedSensor, logical(eventData.Value)));
         end
 
         function SetPointValueChanged(this, ~, eventData)
             %Fixed set point entered, in K.
+            this.EndRampModeIfOn();
             this.ApplyAndRefresh(@() this.Instrument.SetTemperatureSetpoint(this.SelectedSensor, eventData.Value));
         end
 
@@ -167,6 +194,25 @@ classdef MercuryITCController < Palladium.Core.InstrumentControlBase
             this.RefreshStatus();
         end
 
+        function EndRampModeIfOn(this)
+            %Turn ramp mode off if the loop is in it, so a set point change made here happens at once. Forgets any quick ramp.
+            if this.RampModeOn && this.SelectedSensor ~= ""
+                this.QuickRamp = [];
+                this.Instrument.SetRampEnabled(this.SelectedSensor, false);
+                this.RampModeOn = false;
+            end
+        end
+
+        function text = FormatMinutes(~, minutesLeft)
+            %Minutes as e.g. "12 min" or "1 h 05 min".
+            whole = ceil(minutesLeft);
+            if whole >= 60
+                text = sprintf("%d h %02d min", floor(whole / 60), mod(whole, 60));
+            else
+                text = sprintf("%d min", whole);
+            end
+        end
+
         function RefreshStatus(this)
             %Read the instrument's sensors and the loop of the selected one, and show them.
             if isempty(this.GUIView) || ~isvalid(this.GUIView)
@@ -186,13 +232,52 @@ classdef MercuryITCController < Palladium.Core.InstrumentControlBase
             end
             this.GUIView.SetSensors(this.AddressToSensor(addresses), this.AddressToSensor(this.SelectedSensor));
 
-            this.GUIView.UpdateDisplayedStatus(this.Instrument.GetLoopStatus(this.SelectedSensor));
+            status = this.Instrument.GetLoopStatus(this.SelectedSensor);
+            this.GUIView.UpdateDisplayedStatus(status);
+            this.UpdateQuickRamp(status);
             this.GUIView.SetPanelEnabled(this.IsRunning);
         end
 
         function address = SensorToAddress(~, sensorName)
             %"MB1.T1" to "DEV:MB1.T1:TEMP".
             address = "DEV:" + string(sensorName) + ":TEMP";
+        end
+
+        function StartRamp(this, sensor, target_K, time_min)
+            %Ramp a sensor's set point to a target in a time, and remember the ramp for the time left display.
+            info = this.Instrument.StartTemperatureRamp(sensor, target_K, time_min);
+            this.QuickRamp = struct("Sensor", sensor, "Target_K", target_K, "Started", datetime("now"), "Duration_min", info.Duration_min);
+        end
+
+        function UpdateQuickRamp(this, status)
+            %Show the state of the quick ramp, and finish it when the set point has reached the target.
+            this.RampModeOn = isfield(status, "RampEnabled") && status.RampEnabled;
+            ramp = this.QuickRamp;
+
+            if isempty(ramp) || ramp.Sensor ~= this.SelectedSensor
+                if this.RampModeOn
+                    this.GUIView.ShowQuickRamp(false, "Ramp mode is on, at " + sprintf("%.4g", status.RampRate_KPerMin) + " K/min - set point changes are ramped");
+                else
+                    this.GUIView.ShowQuickRamp(false, "");
+                end
+                return;
+            end
+
+            if ~this.RampModeOn
+                %Ramp mode was turned off elsewhere, e.g. on the front panel
+                this.QuickRamp = [];
+                this.GUIView.ShowQuickRamp(false, "Ramp stopped at " + sprintf("%.4f", status.SetPoint_K) + " K");
+            elseif abs(status.SetPoint_K - ramp.Target_K) <= 2e-3 && minutes(datetime("now") - ramp.Started) >= ramp.Duration_min - 1/60
+                %Reached the target (and the time is up - in case the set point reads as the target from the start):
+                %hold it, and turn ramp mode off so later changes are not ramped
+                this.QuickRamp = [];
+                this.Instrument.StopTemperatureRamp(this.SelectedSensor);
+                this.RampModeOn = false;
+                this.GUIView.ShowQuickRamp(false, "Reached " + sprintf("%.4f", ramp.Target_K) + " K");
+            else
+                left_min = max(ramp.Duration_min - minutes(datetime("now") - ramp.Started), 0);
+                this.GUIView.ShowQuickRamp(true, "Ramping to " + sprintf("%.4f", ramp.Target_K) + " K - set point " + sprintf("%.4f", status.SetPoint_K) + " K, about " + this.FormatMinutes(left_min) + " left");
+            end
         end
 
 

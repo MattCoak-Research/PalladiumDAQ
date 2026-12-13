@@ -14,6 +14,12 @@ classdef MercuryITCControlPanel < matlab.ui.componentcontainer.ComponentContaine
     %sensor name from the drop-down, and for a PID box a struct with fields
     %Term ("P", "I" or "D") and Value.
     %
+    %Below them is a Quick Sweep section: a target temperature and the
+    %time to take to reach it, with Start and Stop buttons. It raises
+    %QuickRampStartRequested (Value is a struct with fields Target_K and
+    %Time_min) and QuickRampStopRequested; the controller carries these out
+    %with the instrument's ramp mode and reports back with ShowQuickRamp.
+    %
     %This is written in code, not App Designer, as it has no component
     %tree that needs designing by hand.
 
@@ -25,6 +31,8 @@ classdef MercuryITCControlPanel < matlab.ui.componentcontainer.ComponentContaine
         HeaterValueChanged
         PIDModeChanged
         PIDValueChanged
+        QuickRampStartRequested
+        QuickRampStopRequested
         SensorChanged
         SetPointModeChanged
         SetPointValueChanged
@@ -53,6 +61,18 @@ classdef MercuryITCControlPanel < matlab.ui.componentcontainer.ComponentContaine
         PEditField                  matlab.ui.control.NumericEditField
         IEditField                  matlab.ui.control.NumericEditField
         DEditField                  matlab.ui.control.NumericEditField
+        QuickSweepLabel             matlab.ui.control.Label
+        QuickTargetEditField        matlab.ui.control.NumericEditField
+        QuickTimeEditField          matlab.ui.control.NumericEditField
+        QuickStartButton            matlab.ui.control.Button
+        QuickStopButton             matlab.ui.control.Button
+        QuickStatusLabel            matlab.ui.control.Label
+    end
+
+    %% Properties (Private)
+    properties (Access = private)
+        PanelEnabled = false;       %True while the panel can send commands (see SetPanelEnabled)
+        QuickRampActive = false;    %True while a quick ramp is running, so it can be stopped
     end
 
     %% Methods (Public)
@@ -80,9 +100,10 @@ classdef MercuryITCControlPanel < matlab.ui.componentcontainer.ComponentContaine
             %Inputs:
             %   isEnabled - true to enable
 
+            comp.PanelEnabled = logical(isEnabled);
             states = ["off", "on"];
             state = states(double(logical(isEnabled)) + 1);
-            for control = [comp.SensorDropDown, comp.HeaterToggle, comp.FlowToggle, comp.SetPointToggle, comp.PIDToggle]
+            for control = [comp.SensorDropDown, comp.HeaterToggle, comp.FlowToggle, comp.SetPointToggle, comp.PIDToggle, comp.QuickStartButton]
                 control.Enable = state;
             end
             if ~isEnabled
@@ -90,7 +111,9 @@ classdef MercuryITCControlPanel < matlab.ui.componentcontainer.ComponentContaine
                     edit.Enable = "off";
                 end
             end
+            comp.UpdateQuickSweepEnabled();
         end
+
         function SetSensors(comp, sensorNames, selected)
             %Set the sensors in the drop-down (e.g. ["MB1.T1" "DB6.T1"]) and the one selected.
             %
@@ -117,6 +140,19 @@ classdef MercuryITCControlPanel < matlab.ui.componentcontainer.ComponentContaine
             if selected ~= "" && any(sensorNames == selected)
                 comp.SensorDropDown.Value = char(selected);
             end
+        end
+
+        function ShowQuickRamp(comp, isActive, text)
+            %Show whether a quick ramp is running, with a line of text about it.
+            %The Stop button can be pressed only while one is running
+            %
+            %Inputs:
+            %   isActive - true while a ramp is running
+            %   text     - e.g. "Ramping to 10 K - 12 min left"
+
+            comp.QuickRampActive = logical(isActive);
+            comp.QuickStatusLabel.Text = string(text);
+            comp.UpdateQuickSweepEnabled();
         end
 
         function UpdateDisplayedStatus(comp, status)
@@ -151,11 +187,11 @@ classdef MercuryITCControlPanel < matlab.ui.componentcontainer.ComponentContaine
         function setup(comp)
             %Create the components.
 
-            comp.Position = [1 1 560 250];
+            comp.Position = [1 1 560 400];
 
-            comp.GridLayout = uigridlayout(comp, [6 6]);
+            comp.GridLayout = uigridlayout(comp, [10 6]);
             comp.GridLayout.ColumnWidth = {'fit', 90, 120, 20, 'fit', 110};
-            comp.GridLayout.RowHeight = {30, 36, 36, 36, 36, '1x'};
+            comp.GridLayout.RowHeight = {30, 36, 36, 36, 36, 34, 36, 36, 'fit', '1x'};
 
             comp.TitleLabel = uilabel(comp.GridLayout, "Text", "Mercury iTC - Temperature Control", ...
                 "HorizontalAlignment", "center", "FontName", comp.FontName, "FontSize", 18, "FontWeight", "bold");
@@ -191,6 +227,36 @@ classdef MercuryITCControlPanel < matlab.ui.componentcontainer.ComponentContaine
             comp.IEditField = comp.MakeEdit(4, 6, [0 Inf], "%g", @(v)comp.NotifyPID("I", v));
             comp.MakeLabel("D", 5, 5);
             comp.DEditField = comp.MakeEdit(5, 6, [0 Inf], "%g", @(v)comp.NotifyPID("D", v));
+
+            %Quick Sweep: ramp to a target in a given time
+            comp.QuickSweepLabel = uilabel(comp.GridLayout, "Text", "Quick Sweep", "HorizontalAlignment", "center", ...
+                "FontName", comp.FontName, "FontSize", comp.FontSize, "FontWeight", "bold");
+            comp.QuickSweepLabel.Layout.Row = 6;
+            comp.QuickSweepLabel.Layout.Column = [1 6];
+
+            comp.MakeLabel("To (K)", 7, 1);
+            comp.QuickTargetEditField = comp.MakeEdit(7, 3, [0 2000], "%.4f K", @(~)[]);
+            comp.QuickTargetEditField.Value = 10;
+            comp.MakeLabel("Time (min)", 7, 5);
+            comp.QuickTimeEditField = comp.MakeEdit(7, 6, [0 Inf], "%g", @(~)[]);
+            comp.QuickTimeEditField.LowerLimitInclusive = "off";
+            comp.QuickTimeEditField.Value = 10;
+
+            comp.QuickStartButton = uibutton(comp.GridLayout, "push", "Text", "Start ramp", "FontName", comp.FontName, "FontSize", comp.FontSize, ...
+                "Tooltip", "Ramp the set point to the target in the time given, then hold it there (the instrument's ramp mode)", ...
+                "ButtonPushedFcn", @(~,~)comp.OnQuickStart());
+            comp.QuickStartButton.Layout.Row = 8;
+            comp.QuickStartButton.Layout.Column = [2 3];
+            comp.QuickStopButton = uibutton(comp.GridLayout, "push", "Text", "Stop", "FontName", comp.FontName, "FontSize", comp.FontSize, ...
+                "Tooltip", "Stop the ramp and hold the set point where it has got to", ...
+                "ButtonPushedFcn", @(~,~)notify(comp, "QuickRampStopRequested"));
+            comp.QuickStopButton.Layout.Row = 8;
+            comp.QuickStopButton.Layout.Column = [5 6];
+
+            comp.QuickStatusLabel = uilabel(comp.GridLayout, "Text", "", "HorizontalAlignment", "center", "WordWrap", "on", ...
+                "FontName", comp.FontName, "FontSize", 14);
+            comp.QuickStatusLabel.Layout.Row = 9;
+            comp.QuickStatusLabel.Layout.Column = [1 6];
 
             %Until the instrument has given its state
             comp.SetPanelEnabled(false);
@@ -238,6 +304,12 @@ classdef MercuryITCControlPanel < matlab.ui.componentcontainer.ComponentContaine
             notify(comp, "PIDValueChanged", Palladium.Events.ValueChangedEventData(struct("Term", term, "Value", value)));
         end
 
+        function OnQuickStart(comp)
+            %Start pressed: ask for a ramp to the target in the time given.
+            notify(comp, "QuickRampStartRequested", Palladium.Events.ValueChangedEventData( ...
+                struct("Target_K", comp.QuickTargetEditField.Value, "Time_min", comp.QuickTimeEditField.Value)));
+        end
+
         function OnSensorChanged(comp)
             notify(comp, "SensorChanged", Palladium.Events.ValueChangedEventData(comp.GetSelectedSensor()));
         end
@@ -268,6 +340,15 @@ classdef MercuryITCControlPanel < matlab.ui.componentcontainer.ComponentContaine
             else
                 edit.Enable = "off";
             end
+        end
+
+        function UpdateQuickSweepEnabled(comp)
+            %Stop can be pressed while a ramp is running, and the target and time boxes whenever the panel can send commands.
+            %Start is left to SetPanelEnabled
+            states = ["off", "on"];
+            comp.QuickStopButton.Enable = states(double(comp.PanelEnabled && comp.QuickRampActive) + 1);
+            comp.QuickTargetEditField.Enable = states(double(comp.PanelEnabled) + 1);
+            comp.QuickTimeEditField.Enable = states(double(comp.PanelEnabled) + 1);
         end
 
     end
