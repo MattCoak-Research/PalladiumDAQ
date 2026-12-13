@@ -117,10 +117,51 @@ classdef test_PlotterPanel < matlab.unittest.TestCase
             testCase.verifyEqual(testCase.pointsPlotted(plotters{1}), 0, "The failing plotter plots nothing");
             testCase.verifyEqual(testCase.pointsPlotted(plotters{2}), 3, "The plotter after it keeps updating");
         end
+        function OneSeriesIsTitledWithItsColumnNameTest(testCase)
+            %So the plot can be read at a glance - the drop-down cuts long names off
+            [controller, plotters] = testCase.makePlotters(1, ["Time", "Sample_Temperature (K)", "B"]);
+            plotters{1}.SetXAxisVariable("Time");
+            plotters{1}.SetYAxisVariable(1, "Sample_Temperature (K)");
+
+            testCase.plotRows(controller, 3, 3);
+
+            title = struct(plotters{1}).UIAxes.Title;
+            testCase.verifyEqual(string(title.String), Palladium.Utilities.GUIUtils.EscapeLaTeX("Sample_Temperature (K)"));
+            testCase.verifyEqual(title.FontSize, 14);
+        end
+
+        function TitleIsClearedWhenMoreOrFewerThanOneSeriesTest(testCase)
+            [controller, plotters] = testCase.makePlotters(1, ["Time", "A", "B"]);
+            plotters{1}.SetXAxisVariable("Time");
+            plotters{1}.SetYAxisVariable(1, "A");
+            testCase.plotRows(controller, 3, 3);
+            axes = struct(plotters{1}).UIAxes;
+            testCase.assertNotEmpty(char(string(axes.Title.String)));
+
+            plotters{1}.SetYAxisVariable(2, "B");
+            testCase.plotRows(controller, 3, 3);
+            testCase.verifyEmpty(char(string(axes.Title.String)), "No title with two series");
+
+            plotters{1}.SetYAxisVariable(2, "<None>");
+            plotters{1}.SetYAxisVariable(1, "<None>");
+            testCase.plotRows(controller, 3, 3);
+            testCase.verifyEmpty(char(string(axes.Title.String)), "No title with none");
+        end
     end
 
     %% Methods (Private)
     methods (Access = private)
+        function plotRows(~, controller, numCols, numRows)
+            %Plot a few rows of data, which redraws the plotters (as the first plot after a selection change does)
+            controller.ClearPlots();
+            table = zeros(0, numCols);
+            for k = 1:numRows
+                row = k * ones(1, numCols);
+                table(end+1, :) = row; %#ok<AGROW>
+                evalc("controller.PlotData(row, table);");
+            end
+        end
+
         function [controller, plotters] = makePlotters(testCase, number, headers)
             %A PlottingController with this many plotters in a grid, registered with these column headers.
             settings.Colours = [1 0 0, 0 0 1, 0 0.6 0, 1 0 1];
