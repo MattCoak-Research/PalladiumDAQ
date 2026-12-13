@@ -571,7 +571,10 @@ classdef MercuryITC < Palladium.Core.Instrument
 
         function SetFlowPercent(this, deviceAddress, flow_percent)
             %Set a control loop's manual gas flow, in % (LOOP:FSET), and check it was set.
-            %Used while the flow is in manual mode
+            %Used while the flow is in manual mode. The check allows 1 %
+            %either way: the instrument's reply to a gas flow setting was
+            %seen (on hardware) to give 3 % for 4 % when the valve really
+            %went to 4 %, so it is not exact
             %
             %Inputs:
             %   deviceAddress - the temperature sensor's address, e.g. "DEV:MB1.T1:TEMP"
@@ -589,7 +592,7 @@ classdef MercuryITC < Palladium.Core.Instrument
             end
 
             achieved = this.SetLoopValue(deviceAddress, "FSET", flow_percent);
-            assert(abs(achieved - flow_percent) <= 0.01, "MercuryITC:FlowNotSet", "%s", "Failed to set the gas flow on " + string(deviceAddress) + ". Requested " + num2str(flow_percent) + " %, achieved " + num2str(achieved) + " %.");
+            assert(abs(achieved - flow_percent) <= 1, "MercuryITC:FlowNotSet", "%s", "Failed to set the gas flow on " + string(deviceAddress) + ". Requested " + num2str(flow_percent) + " %, achieved " + num2str(achieved) + " %.");
         end
 
         function SetHeaterPercent(this, deviceAddress, heater_percent)
@@ -1186,7 +1189,7 @@ classdef MercuryITC < Palladium.Core.Instrument
             %Replies give a value followed by its scale: n, u, m, none, k or
             %M before the unit (manual 10.3.5). Units that aren't SI -
             %"mB" (mbar) for pressure - are matched whole first, so the "m"
-            %isn't taken as milli. Units not recognised are left unscaled,
+            %isn't taken as milli - and so are the ramp rate's "K/m". Units not recognised are left unscaled,
             %with a warning logged once for each
             %
             %Inputs:
@@ -1195,7 +1198,7 @@ classdef MercuryITC < Palladium.Core.Instrument
             %Outputs:
             %   mult - the multiplier
 
-            baseUnits = ["K", "V", "A", "W", "%", "Ohm", "O", string(char(937)), string(char(8486)), "mB"];   %char(937) and char(8486) are the two Unicode ohm signs
+            baseUnits = ["K", "V", "A", "W", "%", "Ohm", "O", string(char(937)), string(char(8486)), "mB", "K/m", "K/min"];   %char(937) and char(8486) are the two Unicode ohm signs. "K/m" is a ramp rate in K per minute (LOOP:RSET) - the "m" is minutes there, not milli
             prefixes = dictionary(["n", "u", string(char(181)), "m", "k", "M"], [1e-9, 1e-6, 1e-6, 1e-3, 1e3, 1e6]);   %char(181) is the micro sign
 
             unit = strip(string(unit));

@@ -39,6 +39,16 @@ classdef test_MercuryITCLoopControl < matlab.unittest.TestCase
             testCase.verifyError(@() instr.SetHeaterPercent(testCase.Sensor, 25), "MercuryITC:HeaterPercentNotSet");
         end
 
+        function GasFlowReplyWithinOnePercentIsAcceptedTest(testCase)
+            %Seen on hardware: setting 4 % was replied to with 3 %, though the valve went to 4 %
+            [instr, connection] = testCase.makeInstrument();
+            connection.QueryResponses("SET:DEV:MB1.T1:TEMP:LOOP:FSET:4") = "STAT:SET:DEV:MB1.T1:TEMP:LOOP:FSET:3:VALID";
+            testCase.verifyWarningFree(@() instr.SetFlowPercent(testCase.Sensor, 4));
+
+            connection.QueryResponses("SET:DEV:MB1.T1:TEMP:LOOP:FSET:10") = "STAT:SET:DEV:MB1.T1:TEMP:LOOP:FSET:7:VALID";
+            testCase.verifyError(@() instr.SetFlowPercent(testCase.Sensor, 10), "MercuryITC:FlowNotSet");
+        end
+
         function SetFlowCommandsTest(testCase)
             [instr, connection] = testCase.makeInstrument();
             connection.QueryResponses("SET:DEV:MB1.T1:TEMP:LOOP:FSET:7") = "STAT:SET:DEV:MB1.T1:TEMP:LOOP:FSET:7:VALID";
@@ -167,6 +177,15 @@ classdef test_MercuryITCLoopControl < matlab.unittest.TestCase
             s = instr.GetLoopStatus(testCase.Sensor);
             testCase.verifyFalse(s.RampEnabled);
             testCase.verifyTrue(isnan(s.RampRate_KPerMin));
+        end
+
+        function RampRateInKPerMinIsRecognisedTest(testCase)
+            %The instrument gives RSET in K/m (kelvin per minute): read as it is, with no unit warning
+            [instr, connection] = testCase.makeInstrument();
+            testCase.setLoopReplies(connection, ENAB="OFF", FAUT="OFF", SWMD="FIX", PIDT="OFF", TSET="1.5000K", P="1", I="1", D="1", HSET="0", FSET="0", RENA="ON", RSET="0.25K/m");
+            output = evalc("s = instr.GetLoopStatus(testCase.Sensor);");
+            testCase.verifyEqual(s.RampRate_KPerMin, 0.25, AbsTol=1e-12);
+            testCase.verifyEmpty(regexp(output, "not recognised", "once"));
         end
 
         function SimulatedRampMovesTheSetpointAndStopsTest(testCase)
