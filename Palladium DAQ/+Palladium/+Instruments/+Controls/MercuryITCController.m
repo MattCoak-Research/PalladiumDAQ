@@ -266,17 +266,17 @@ classdef MercuryITCController < Palladium.Core.InstrumentControlBase
             if ~this.RampModeOn
                 %Ramp mode was turned off elsewhere, e.g. on the front panel
                 this.QuickRamp = [];
-                this.GUIView.ShowQuickRamp(false, "Ramp stopped at " + sprintf("%.4f", status.SetPoint_K) + " K");
+                this.GUIView.ShowQuickRamp(false, "Ramp stopped at " + sprintf("%.8g", status.SetPoint_K) + " K");
             elseif abs(status.SetPoint_K - ramp.Target_K) <= 2e-3 && minutes(datetime("now") - ramp.Started) >= ramp.Duration_min - 1/60
                 %Reached the target (and the time is up - in case the set point reads as the target from the start):
                 %hold it, and turn ramp mode off so later changes are not ramped
                 this.QuickRamp = [];
                 this.Instrument.StopTemperatureRamp(this.SelectedSensor);
                 this.RampModeOn = false;
-                this.GUIView.ShowQuickRamp(false, "Reached " + sprintf("%.4f", ramp.Target_K) + " K");
+                this.GUIView.ShowQuickRamp(false, "Reached " + sprintf("%.8g", ramp.Target_K) + " K");
             else
                 left_min = max(ramp.Duration_min - minutes(datetime("now") - ramp.Started), 0);
-                this.GUIView.ShowQuickRamp(true, "Ramping to " + sprintf("%.4f", ramp.Target_K) + " K - set point " + sprintf("%.4f", status.SetPoint_K) + " K, about " + this.FormatMinutes(left_min) + " left");
+                this.GUIView.ShowQuickRamp(true, "Ramping to " + sprintf("%.8g", ramp.Target_K) + " K - set point " + sprintf("%.8g", status.SetPoint_K) + " K, about " + this.FormatMinutes(left_min) + " left");
             end
         end
 

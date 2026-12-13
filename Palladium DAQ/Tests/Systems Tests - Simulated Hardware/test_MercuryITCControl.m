@@ -159,7 +159,7 @@ classdef test_MercuryITCControl < matlab.unittest.TestCase
             testCase.verifyTrue(s.RampEnabled);
             testCase.verifyEqual(s.RampRate_KPerMin, 0.35, AbsTol=1e-9);
             ps = testCase.panelState(cont);
-            testCase.verifySubstring(string(ps.QuickStatusLabel.Text), "Ramping to 5.0000 K");
+            testCase.verifySubstring(string(ps.QuickStatusLabel.Text), "Ramping to 5 K");
             testCase.verifyEqual(string(ps.QuickStopButton.Enable), "on");
         end
 
@@ -188,7 +188,7 @@ classdef test_MercuryITCControl < matlab.unittest.TestCase
             testCase.verifyFalse(s.RampEnabled, "Ramp mode is turned off so later changes are not ramped");
             testCase.verifyEqual(s.SetPoint_K, 2.5, AbsTol=1e-9);
             ps = testCase.panelState(cont);
-            testCase.verifySubstring(string(ps.QuickStatusLabel.Text), "Reached 2.5000 K");
+            testCase.verifySubstring(string(ps.QuickStatusLabel.Text), "Reached 2.5 K");
         end
 
         function ChangingTheSetpointDuringAQuickRampEndsItTest(testCase)
@@ -247,6 +247,17 @@ classdef test_MercuryITCControl < matlab.unittest.TestCase
             logText = strjoin(arrayfun(@(f) string(fileread(fullfile(f.folder, f.name))), logFiles), newline);
             testCase.verifySubstring(logText, "MyITC: Name = MyITC");
             testCase.verifySubstring(logText, "MyITC: Channel_1_Alias = Sample");
+        end
+
+        function TemperatureBoxesShowNoTrailingZerosTest(testCase)
+            %51 K shows as "51 K", but the instrument's 4 decimals are still shown when used
+            [~, cont] = testCase.addITC();
+            ps = testCase.panelState(cont);
+            for box = [ps.SetPointEditField, ps.QuickTargetEditField]
+                testCase.verifyEqual(sprintf(box.ValueDisplayFormat, 51), '51 K');
+                testCase.verifyEqual(sprintf(box.ValueDisplayFormat, 1.5), '1.5 K');
+                testCase.verifyEqual(sprintf(box.ValueDisplayFormat, 1234.5678), '1234.5678 K');
+            end
         end
 
         function SensorDropDownOffersTheCatalogueAndSwitchesTest(testCase)

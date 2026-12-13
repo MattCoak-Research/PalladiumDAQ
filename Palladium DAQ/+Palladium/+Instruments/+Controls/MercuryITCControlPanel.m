@@ -40,6 +40,7 @@ classdef MercuryITCControlPanel < matlab.ui.componentcontainer.ComponentContaine
 
     %% Properties (Constant, Private)
     properties (Constant, Access = private)
+        ActionColor = [0.7647 0.8706 0.749];    %Background of a button that sets a value going, as the Magnet Control's Set buttons
         AutoColor = [0.7647 0.8706 0.749];      %Background of a toggle in its Auto state (as the Magnet Control's buttons)
         ManualColor = [0.96 0.96 0.96];         %Background of a toggle in its Manual state
         FontName = "Georgia";
@@ -219,7 +220,7 @@ classdef MercuryITCControlPanel < matlab.ui.componentcontainer.ComponentContaine
 
             comp.MakeLabel("Set Point", 5, 1);
             comp.SetPointToggle = comp.MakeToggle(5, 2, @(src)notify(comp, "SetPointModeChanged", comp.ModeEventData(src)));
-            comp.SetPointEditField = comp.MakeEdit(5, 3, [0 2000], "%.4f K", @(v)notify(comp, "SetPointValueChanged", Palladium.Events.ValueChangedEventData(v)));
+            comp.SetPointEditField = comp.MakeEdit(5, 3, [0 2000], "%.8g K", @(v)notify(comp, "SetPointValueChanged", Palladium.Events.ValueChangedEventData(v)));
 
             comp.MakeLabel("P", 3, 5);
             comp.PEditField = comp.MakeEdit(3, 6, [0 Inf], "%g", @(v)comp.NotifyPID("P", v));
@@ -234,8 +235,8 @@ classdef MercuryITCControlPanel < matlab.ui.componentcontainer.ComponentContaine
             comp.QuickSweepLabel.Layout.Row = 6;
             comp.QuickSweepLabel.Layout.Column = [1 6];
 
-            comp.MakeLabel("To (K)", 7, 1);
-            comp.QuickTargetEditField = comp.MakeEdit(7, 3, [0 2000], "%.4f K", @(~)[]);
+            comp.MakeLabel("Target", 7, 2).HorizontalAlignment = "center";      %Beneath the Set Point toggle, with the target (K) box to its right
+            comp.QuickTargetEditField = comp.MakeEdit(7, 3, [0 2000], "%.8g K", @(~)[]);
             comp.QuickTargetEditField.Value = 10;
             comp.MakeLabel("Time (min)", 7, 5);
             comp.QuickTimeEditField = comp.MakeEdit(7, 6, [0 Inf], "%g", @(~)[]);
@@ -245,6 +246,7 @@ classdef MercuryITCControlPanel < matlab.ui.componentcontainer.ComponentContaine
             comp.QuickStartButton = uibutton(comp.GridLayout, "push", "Text", "Start ramp", "FontName", comp.FontName, "FontSize", comp.FontSize, ...
                 "Tooltip", "Ramp the set point to the target in the time given, then hold it there (the instrument's ramp mode)", ...
                 "ButtonPushedFcn", @(~,~)comp.OnQuickStart());
+            comp.QuickStartButton.BackgroundColor = comp.ActionColor;
             comp.QuickStartButton.Layout.Row = 8;
             comp.QuickStartButton.Layout.Column = [2 3];
             comp.QuickStopButton = uibutton(comp.GridLayout, "push", "Text", "Stop", "FontName", comp.FontName, "FontSize", comp.FontSize, ...
