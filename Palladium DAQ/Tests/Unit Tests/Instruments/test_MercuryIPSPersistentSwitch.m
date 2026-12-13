@@ -117,6 +117,50 @@ classdef test_MercuryIPSPersistentSwitch < matlab.unittest.TestCase
             testCase.verifyEqual(t.Off, 3, AbsTol=1e-12);
         end
 
+        function ClampedStatusSetsTheClampedFlagTest(testCase)
+            [instr, connection] = testCase.makeInstrument();
+            testCase.setReplies(connection, ACTN="CLMP", SWHT="OFF", PFLD="0.5T", FLD="0.5T");
+
+            s = instr.GatherStatusStructForControlPanel();
+
+            testCase.verifyTrue(s.Clamped);
+            testCase.verifyFalse(s.RateLimited);
+            testCase.verifyFalse(s.Quench);
+        end
+
+        function RateLimitIsShownWhenTheActualRateIsBelowTheRequestedTest(testCase)
+            %Requested 0.1 T/min (SIG:RFST), actually ramping at 0.05 (SIG:RFLD)
+            [instr, connection] = testCase.makeInstrument();
+            testCase.setReplies(connection, ACTN="RTOS", SWHT="ON", PFLD="0.5T", FLD="0.5T");
+            connection.QueryResponses("READ:DEV:GRPZ:PSU:SIG:RFLD") = "STAT:DEV:GRPZ:PSU:SIG:RFLD:0.0500T/m";
+            testCase.verifyTrue(instr.GatherStatusStructForControlPanel().RateLimited);
+
+            connection.QueryResponses("READ:DEV:GRPZ:PSU:SIG:RFLD") = "STAT:DEV:GRPZ:PSU:SIG:RFLD:0.1000T/m";
+            testCase.verifyFalse(instr.GatherStatusStructForControlPanel().RateLimited);
+        end
+
+        function RateLimitIsNotShownWhenNotRampingTest(testCase)
+            [instr, connection] = testCase.makeInstrument();
+            testCase.setReplies(connection, ACTN="HOLD", SWHT="ON", PFLD="0.5T", FLD="0.5T");
+            connection.QueryResponses("READ:DEV:GRPZ:PSU:SIG:RFLD") = "STAT:DEV:GRPZ:PSU:SIG:RFLD:0.0000T/m";
+
+            testCase.verifyFalse(instr.GatherStatusStructForControlPanel().RateLimited);
+        end
+
+        function QuenchNeedsTheAlarmMaskSetTest(testCase)
+            [instr, connection] = testCase.makeInstrument();
+            testCase.setReplies(connection, ACTN="HOLD", SWHT="ON", PFLD="0.5T", FLD="0.5T");
+            connection.QueryResponses("READ:DEV:GRPZ:PSU:STAT") = "STAT:DEV:GRPZ:PSU:STAT:0x0004";
+
+            testCase.verifyFalse(instr.GatherStatusStructForControlPanel().Quench, "Mask 0 = indicator off");
+
+            instr.QuenchAlarmMask = 4;
+            testCase.verifyTrue(instr.GatherStatusStructForControlPanel().Quench);
+
+            instr.QuenchAlarmMask = 1;
+            testCase.verifyFalse(instr.GatherStatusStructForControlPanel().Quench);
+        end
+
         function SimulatedHeaterFollowsCommandsTest(testCase)
             %In SimulationMode the status reports the heater state last set (it used to say Off while GetSwitchHeaterOn said On)
             instr = Palladium.Instruments.MercuryIPS();

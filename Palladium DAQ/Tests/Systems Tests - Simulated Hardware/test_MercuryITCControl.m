@@ -124,6 +124,30 @@ classdef test_MercuryITCControl < matlab.unittest.TestCase
             testCase.verifyEqual(ps.HeaterEditField.Value, 0.14, AbsTol=1e-12);
         end
 
+        function PanelIsDisabledUntilMeasurementsStartAndAgainAfterStopTest(testCase)
+            pd = testCase.Programme;
+            instr = pd.AddInstrument("MercuryITC", ConnectionType="Debug");
+            instr.Connect();
+            cont = instr.GetRegisteredControlObjectsFromName("Temperature Control");
+            cont = cont(1);
+            cont.UpdateData();      %a status read before Start (e.g. by a script) does not enable it
+            ps = testCase.panelState(cont);
+            testCase.verifyEqual(string(ps.HeaterToggle.Enable), "off");
+            testCase.verifyEqual(string(ps.FlowEditField.Enable), "off");
+
+            cont.MeasurementsStarted([], []);
+            cont.UpdateData();
+            ps = testCase.panelState(cont);
+            testCase.verifyEqual(string(ps.HeaterToggle.Enable), "on");
+            testCase.verifyEqual(string(ps.FlowEditField.Enable), "on");
+
+            cont.MeasurementsStopped([], []);
+            ps = testCase.panelState(cont);
+            testCase.verifyEqual(string(ps.HeaterToggle.Enable), "off");
+            testCase.verifyEqual(string(ps.FlowEditField.Enable), "off");
+            testCase.verifyEqual(string(ps.SensorDropDown.Enable), "off");
+        end
+
         function SensorDropDownOffersTheCatalogueAndSwitchesTest(testCase)
             [~, cont] = testCase.addITC();
             ps = testCase.panelState(cont);
@@ -145,6 +169,7 @@ classdef test_MercuryITCControl < matlab.unittest.TestCase
             instr.Connect();
             cont = instr.GetRegisteredControlObjectsFromName("Temperature Control");
             cont = cont(1);
+            cont.MeasurementsStarted([], []);       %as the Start button does
             cont.UpdateData();
         end
 

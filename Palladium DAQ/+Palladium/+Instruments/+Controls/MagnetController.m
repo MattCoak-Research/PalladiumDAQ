@@ -9,11 +9,13 @@ classdef MagnetController < Palladium.Core.InstrumentControlBase
     %
     %Optional, for a magnet with a persistent switch: the instrument has a
     %property HasPersistentSwitch (true if fitted) and a method
-    %SetSwitchHeater(turnOn). A heater row is then added under the panel,
-    %with On and Off buttons, the heater state and the magnet (persistent)
-    %field, which the status struct gives as SwitchHeaterOn and
-    %MagnetField_T. An instrument can also have a property FieldLimits_T,
-    %the allowed range of the target field.
+    %SetSwitchHeater(turnOn). A Heater ON/OFF toggle button is then added
+    %under the command buttons, and a Magnet Field row in the status
+    %displays, from the status struct's SwitchHeaterOn and MagnetField_T.
+    %An instrument can also have a property FieldLimits_T, the allowed range
+    %of the target field, and a property QuenchAlarmMask: the Clamped, Rate
+    %Limit and Quench indicators (status struct fields Clamped, RateLimited
+    %and Quench) are then shown, greyed out and dark red when in effect.
 
     %% Properties (Public)
     properties (Access = public)
@@ -26,11 +28,9 @@ classdef MagnetController < Palladium.Core.InstrumentControlBase
         CountdownEnd = NaT;         %When the switch finishes opening or closing, during the countdown
         CountdownTimer = [];        %Timer ticking the countdown, while the switch is opening or closing
         CountdownWhat = "";         %"opening" or "closing", during the countdown
-        HeaterOffButton = [];       %Button: turn the switch heater off
-        HeaterOnButton = [];        %Button: turn the switch heater on
-        HeaterStateLabel = [];      %Label showing the heater state
+        HasHeaterToggle = false;    %True if the panel has the switch heater toggle
+        IsRunning = false;          %True while measurements are running: the buttons can send commands only then
         LastStatus = struct();      %Status struct from the last UpdateData
-        MagnetFieldLabel = [];      %Label showing the magnet (persistent) field
     end
 
     %% Constructor
@@ -47,12 +47,7 @@ classdef MagnetController < Palladium.Core.InstrumentControlBase
             %tab. A heater row is added if the instrument has a persistent
             %switch.
             hasSwitch = this.InstrumentHasSwitch(instrRef);
-            if hasSwitch
-                rowHeights = {10, '1x', 44, 10};
-            else
-                rowHeights = {10, '1x', 10};
-            end
-            grid = uigridlayout(tab, "ColumnWidth", {'fit', '1x'}, "RowHeight", rowHeights, 'RowSpacing', 2);
+            grid = uigridlayout(tab, "ColumnWidth", {'fit', '1x'}, "RowHeight", {10, '1x', 10}, 'RowSpacing', 2);
 
             %Create the App Designer custom GUI component and add it to the grid
             comp = Palladium.Instruments.Controls.MagnetControlPanel(grid);
@@ -70,8 +65,15 @@ classdef MagnetController < Palladium.Core.InstrumentControlBase
             end
 
             if hasSwitch
-                this.CreateHeaterRow(grid);
+                comp.AddPersistentSwitchControls(@(turnOn)this.HeaterButtonPushed(turnOn));
+                this.HasHeaterToggle = true;
             end
+            if isprop(instrRef, "QuenchAlarmMask")
+                comp.AddStatusFlags();
+            end
+
+            %Buttons stay disabled until measurements are started
+            comp.SetCommandsEnabled(false);
 
             %Add a plotter as well underneath
             plotter = controller.AddNewPlotter(grid, Size="Medium");
@@ -191,7 +193,29 @@ classdef MagnetController < Palladium.Core.InstrumentControlBase
             this.DetectFrontPanelHeaterChange(statusStruct);
             this.LastStatus = statusStruct;
             this.GUIView.UpdateDisplayedStatus(statusStruct);
-            this.UpdateHeaterRow(statusStruct);
+            this.UpdateHeaterToggle(statusStruct);
+        end
+
+    end
+
+    %% Methods (Protected)
+    methods (Access = protected)
+
+        function OnMeasurementsStarted(this)
+            %The instrument is connected and being read: enable the buttons (the heater toggle too, unless the switch is opening or closing)
+            this.IsRunning = true;
+            this.GUIView.SetCommandsEnabled(true);
+            if this.IsSwitching()
+                this.GUIView.SetHeaterBusy(this.CountdownText());
+            end
+        end
+
+        function OnMeasurementsStopped(this)
+            %Disable the buttons, so nothing is sent to the instrument
+            this.IsRunning = false;
+            if ~isempty(this.GUIView) && isvalid(this.GUIView)
+                this.GUIView.SetCommandsEnabled(false);
+            end
         end
 
     end
@@ -215,29 +239,10 @@ classdef MagnetController < Palladium.Core.InstrumentControlBase
             tf = string(choice) == "Ramp anyway";
         end
 
-        function CreateHeaterRow(this, grid)
-            %Build the switch heater row (grid row 3, under the panel).
-
-            row = uigridlayout(grid, [1 6], "ColumnWidth", {'fit', 150, 90, 90, 'fit', '1x'}, "RowHeight", {'1x'}, "Padding", [10 2 10 2]);
-            row.Layout.Row = 3;
-            row.Layout.Column = 1;
-
-            lbl = uilabel(row, "Text", "Switch heater:", "FontName", "Georgia", "FontSize", 16, "FontWeight", "bold");
-            lbl.Layout.Column = 1;
-
-            this.HeaterStateLabel = uilabel(row, "Text", "-", "FontName", "Georgia", "FontSize", 16, "HorizontalAlignment", "center");
-            this.HeaterStateLabel.Layout.Column = 2;
-
-            this.HeaterOnButton = uibutton(row, "push", "Text", "Heater On", "FontName", "Georgia", "FontSize", 14, ...
-                "ButtonPushedFcn", @(~,~)this.HeaterButtonPushed(true));
-            this.HeaterOnButton.Layout.Column = 3;
-
-            this.HeaterOffButton = uibutton(row, "push", "Text", "Heater Off", "FontName", "Georgia", "FontSize", 14, ...
-                "ButtonPushedFcn", @(~,~)this.HeaterButtonPushed(false));
-            this.HeaterOffButton.Layout.Column = 4;
-
-            this.MagnetFieldLabel = uilabel(row, "Text", "Magnet field (T): -", "FontName", "Georgia", "FontSize", 16);
-            this.MagnetFieldLabel.Layout.Column = 5;
+        function text = CountdownText(this)
+            %The countdown as shown on the heater toggle, e.g. "Opening 12 s"
+            remaining = max(0, seconds(this.CountdownEnd - datetime("now")));
+            text = upper(extractBefore(this.CountdownWhat, 2)) + extractAfter(this.CountdownWhat, 1) + " " + string(ceil(remaining)) + " s";
         end
 
         function DetectFrontPanelHeaterChange(this, newStatus)
@@ -268,10 +273,13 @@ classdef MagnetController < Palladium.Core.InstrumentControlBase
         end
 
         function FinishCountdown(this)
-            %The switch time is up: enable the heater buttons and show the real state.
+            %The switch time is up: enable the heater toggle and show the real state.
             this.StopCountdown();
             if ~isempty(this.GUIView) && isvalid(this.GUIView)
-                this.SetHeaterButtonsEnabled(true);
+                this.GUIView.SetHeaterBusy("");
+                if ~this.IsRunning
+                    this.GUIView.SetCommandsEnabled(false);
+                end
                 try
                     this.RefreshStatus();
                 catch
@@ -285,6 +293,10 @@ classdef MagnetController < Palladium.Core.InstrumentControlBase
             try
                 this.SetSwitchHeater(turnOn);
             catch err
+                %Put the toggle back to the heater's real state
+                if isfield(this.LastStatus, "SwitchHeaterOn")
+                    this.GUIView.SetHeaterState(this.LastStatus.SwitchHeaterOn);
+                end
                 Palladium.Core.ErrorGuard.HandleError("Error setting the switch heater", err);
             end
         end
@@ -316,25 +328,15 @@ classdef MagnetController < Palladium.Core.InstrumentControlBase
             this.UpdateDisplayedStatus(statusStruct);
         end
 
-        function SetHeaterButtonsEnabled(this, enabled)
-            %Enable or disable the heater buttons.
-            for btn = [this.HeaterOnButton, this.HeaterOffButton]
-                if ~isempty(btn) && isvalid(btn)
-                    btn.Enable = enabled;
-                end
-            end
-        end
-
         function StartCountdown(this, time_s, what)
-            %Disable the heater buttons and count down time_s seconds, shown in the heater state label.
-            if time_s <= 0 || isempty(this.HeaterStateLabel) || ~isvalid(this.HeaterStateLabel)
+            %Disable the heater toggle and count down time_s seconds, shown on it.
+            if time_s <= 0 || ~this.HasHeaterToggle || isempty(this.GUIView) || ~isvalid(this.GUIView)
                 return;
             end
 
             this.StopCountdown();
             this.CountdownWhat = what;
             this.CountdownEnd = datetime("now") + seconds(time_s);
-            this.SetHeaterButtonsEnabled(false);
             this.TickCountdown();
             this.CountdownTimer = timer("ExecutionMode", "fixedRate", "Period", 0.25, "BusyMode", "drop", "TimerFcn", @(~,~)this.TickCountdown(), "ErrorFcn", @(~,~)this.FinishCountdown());
             start(this.CountdownTimer);
@@ -352,7 +354,7 @@ classdef MagnetController < Palladium.Core.InstrumentControlBase
 
         function TickCountdown(this)
             %Update the countdown label, or finish when the time is up.
-            if isempty(this.HeaterStateLabel) || ~isvalid(this.HeaterStateLabel)
+            if isempty(this.GUIView) || ~isvalid(this.GUIView)
                 this.StopCountdown();
                 return;
             end
@@ -363,31 +365,19 @@ classdef MagnetController < Palladium.Core.InstrumentControlBase
                 return;
             end
 
-            this.HeaterStateLabel.Text = "Switch " + this.CountdownWhat + ": " + string(ceil(remaining)) + " s";
-            this.HeaterStateLabel.BackgroundColor = [1 1 0.7];
+            this.GUIView.SetHeaterBusy(this.CountdownText());
         end
 
-        function UpdateHeaterRow(this, statusStruct)
-            %Show the heater state and magnet field, if the heater row exists.
-            if isempty(this.HeaterStateLabel) || ~isvalid(this.HeaterStateLabel)
+        function UpdateHeaterToggle(this, statusStruct)
+            %Show the heater state on the toggle, unless the switch is opening or closing (the countdown is shown then).
+            if ~this.HasHeaterToggle || this.IsSwitching()
                 return;
             end
 
-            if isfield(statusStruct, "SwitchHeaterOn") && ~this.IsSwitching()
-                if statusStruct.SwitchHeaterOn
-                    this.HeaterStateLabel.Text = "ON (switch open)";
-                    this.HeaterStateLabel.BackgroundColor = [1 0.85 0.6];
-                else
-                    this.HeaterStateLabel.Text = "OFF (switch closed)";
-                    this.HeaterStateLabel.BackgroundColor = [0.8 0.93 0.8];
-                end
-            end
-
-            if isfield(statusStruct, "MagnetField_T")
-                this.MagnetFieldLabel.Text = "Magnet field (T): " + string(statusStruct.MagnetField_T);
+            if isfield(statusStruct, "SwitchHeaterOn")
+                this.GUIView.SetHeaterState(statusStruct.SwitchHeaterOn);
             end
         end
-
         function tf = WouldRampLeadsOnly(this)
             %True if the heater is off and the set point differs from the magnet's field, so To Set Point would not change the field in the magnet.
             s = this.LastStatus;

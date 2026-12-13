@@ -57,6 +57,9 @@ classdef MercuryIPS < Palladium.Core.Instrument
         %true if the magnet has a persistent switch. Shows the switch heater row, with the heater buttons and the magnet (persistent) field, in the Magnet Control, and reads the heater state with each status update. The supply cannot be asked whether a switch is fitted over SCPI, so set this to match the magnet
         HasPersistentSwitch (1,1) logical = true;
 
+        %Which bits of the supply's alarm flags (STAT, read by GetAlarmFlags) mean a quench, for the Quench indicator of the Magnet Control. 0 (the default) turns the indicator off: the manual does not list the bits over SCPI. Read GetAlarmFlags in normal running and during a quench, and set this to the bits that differ
+        QuenchAlarmMask (1,1) double {mustBeInteger, mustBeNonnegative} = 0;
+
         SwitchTimeFallback_s (1,1) double {mustBeNonnegative} = 60;     %Time the Magnet Control waits after the heater is switched, in s, if the supply's own switch time (SWONT/SWOFT) cannot be read
 
         %Persistent (magnet) field and current columns. The field is the first column, the current follows the output current. Needs a magnet with a persistent switch - without one the reading may give an error on every tick, so turn LogPersistentField off
@@ -155,7 +158,10 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %                  StatusString (the SweepStatus from GetStatus, e.g.
             %                  "Hold"). If HasPersistentSwitch is on, also
             %                  MagnetField_T (the field in the magnet, SIG:PFLD)
-            %                  and SwitchHeaterOn (logical)
+            %                  and SwitchHeaterOn (logical). Always the logical
+            %                  indicators Clamped, RateLimited and Quench, as on
+            %                  the front panel (see IsRateLimited and IsQuenched
+            %                  for how they are found)
 
             statusStruct.Current_A = this.GetCurrent();
             statusStruct.Field_T = this.GetField();
@@ -169,6 +175,31 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 statusStruct.MagnetField_T = this.GetPersistentField();
                 statusStruct.SwitchHeaterOn = status.SwitchHeaterStatus == "On";
             end
+
+            %The front panel's Clamped, Rate Limit and Quench indicators
+            statusStruct.Clamped = status.SweepStatus == "Clamped";
+            statusStruct.RateLimited = this.IsRateLimited(status.SweepStatus, statusStruct.RampRate_Tmin);
+            statusStruct.Quench = this.IsQuenched();
+        end
+
+        function flags = GetAlarmFlags(this)
+            %Read the supply's alarm flags (STAT), as a number whose bits are the flags.
+            %The reply is in hex; the manual does not say what each bit
+            %means over SCPI, so this is for finding which bits go with a
+            %quench - see QuenchAlarmMask
+            %
+            %Outputs:
+            %   flags - the alarm flags, 0 in SimulationMode
+
+            if this.SimulationMode
+                flags = 0;
+                return;
+            end
+
+            reply = char(this.GetPSUString(this.AxisAddress, "STAT"));
+            hexDigits = regexp(reply, '(?:0[xX])?([0-9A-Fa-f]+)$', 'tokens', 'once');
+            assert(~isempty(hexDigits), "MercuryIPS:AlarmFlagsNotRead", "%s", "Could not read hex alarm flags from the reply: " + string(reply));
+            flags = hex2dec(hexDigits{1});
         end
 
         function rampRate_Amin = GetActualCurrentRampRate(this)
@@ -953,6 +984,36 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 mult = prefixMap(firstChar);
             else
                 mult = 1;
+            end
+        end
+
+        function tf = IsQuenched(this)
+            %True if the supply's alarm flags include a bit of QuenchAlarmMask. Always false while the mask is 0 (not set up), or if the flags cannot be read
+            tf = false;
+            if this.QuenchAlarmMask == 0 || this.SimulationMode
+                return;
+            end
+
+            try
+                tf = bitand(this.GetAlarmFlags(), this.QuenchAlarmMask) ~= 0;
+            catch
+                tf = false;
+            end
+        end
+
+        function tf = IsRateLimited(this, sweepStatus, requestedRate_Tmin)
+            %True if the field is ramping slower than the rate asked for - the supply's rate limit tables are cutting it, as the front panel's Rate Limit indicator shows.
+            %Needs the actual rate (SIG:RFLD), which only an axis group has: false if it cannot be read
+            tf = false;
+            if this.SimulationMode || ~contains(string(sweepStatus), "Ramping")
+                return;
+            end
+
+            try
+                actualRate_Tmin = this.GetActualFieldRampRate();
+                tf = abs(actualRate_Tmin) < 0.95 * abs(requestedRate_Tmin);
+            catch
+                tf = false;
             end
         end
 

@@ -5,7 +5,8 @@ classdef MercuryITCController < Palladium.Core.InstrumentControlBase
     %heater, gas flow, set point and PID, each with an Auto/Manual toggle),
     %and a plotter on the right. What the panel shows is read from the
     %instrument each measurement tick, so it follows changes made on the
-    %front panel; what the user changes is sent to the instrument at once,
+    %front panel (the panel is disabled until measurements are started, and
+    %again when they stop); what the user changes is sent to the instrument at once,
     %and the panel then shows the instrument's state.
     %
     %Needed from the instrument: GetTemperatureSensorAddresses,
@@ -16,6 +17,7 @@ classdef MercuryITCController < Palladium.Core.InstrumentControlBase
 
     %% Properties (Private)
     properties (Access = private)
+        IsRunning = false;          %True while measurements are running: the panel can send commands only then
         SelectedSensor = "";        %Address of the sensor whose loop is shown, e.g. "DEV:MB1.T1:TEMP"
     end
 
@@ -119,6 +121,24 @@ classdef MercuryITCController < Palladium.Core.InstrumentControlBase
 
     end
 
+    %% Methods (Protected)
+    methods (Access = protected)
+
+        function OnMeasurementsStarted(this)
+            %The instrument is connected and being read: the panel can send commands (it is enabled by the first status read)
+            this.IsRunning = true;
+        end
+
+        function OnMeasurementsStopped(this)
+            %The instrument is not being read: disable the panel, so nothing is sent to it
+            this.IsRunning = false;
+            if ~isempty(this.GUIView) && isvalid(this.GUIView)
+                this.GUIView.SetPanelEnabled(false);
+            end
+        end
+
+    end
+
     %% Methods (Private)
     methods (Access = private)
 
@@ -167,7 +187,7 @@ classdef MercuryITCController < Palladium.Core.InstrumentControlBase
             this.GUIView.SetSensors(this.AddressToSensor(addresses), this.AddressToSensor(this.SelectedSensor));
 
             this.GUIView.UpdateDisplayedStatus(this.Instrument.GetLoopStatus(this.SelectedSensor));
-            this.GUIView.SetPanelEnabled(true);
+            this.GUIView.SetPanelEnabled(this.IsRunning);
         end
 
         function address = SensorToAddress(~, sensorName)
