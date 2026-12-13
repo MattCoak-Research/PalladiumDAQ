@@ -456,7 +456,8 @@ classdef(Abstract) Instrument < Palladium.Core.Entity
             %not start with stem (after any STAT: and SET:), the next reply
             %is read, up to three times, with a short timeout, in case the
             %right one is waiting behind a stray one. If none is right the
-            %first reply is returned unchanged, with a warning in the log
+            %first reply is returned unchanged, with a warning in the log.
+            %An empty reply is returned as it is, without checking
             %
             %Inputs:
             %   command - the query to send, e.g. "READ:DEV:MB1.T1:TEMP:LOOP:TSET"
@@ -472,7 +473,8 @@ classdef(Abstract) Instrument < Palladium.Core.Entity
             end
 
             val = this.QueryString(command);
-            if stem == "" || this.SimulationMode || Palladium.Core.Instrument.EchoMatches(val, stem)
+            %An empty reply is not a stray one (a real instrument that gives no reply times out instead), so there is nothing to look past
+            if stem == "" || this.SimulationMode || strlength(strip(string(val))) == 0 || Palladium.Core.Instrument.EchoMatches(val, stem)
                 return;
             end
 
@@ -1136,6 +1138,9 @@ classdef(Abstract) Instrument < Palladium.Core.Entity
 
             found = strings(0, 1);
             try
+                %The search can warn that it timed out - the message below covers an incomplete list, so keep the warning from reaching the command window (and the test output)
+                previousWarnings = warning("off", "all");
+                restoreWarnings = onCleanup(@() warning(previousWarnings));
                 list = visadevlist;
                 if ~isempty(list)
                     found = string(list.ResourceName);
