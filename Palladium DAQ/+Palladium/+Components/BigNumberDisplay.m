@@ -65,6 +65,8 @@ classdef BigNumberDisplay < handle
         Units (1,1) string = "";        %Shown after the value, smaller
         DisplayedValue (1,1) string = Palladium.Components.BigNumberDisplay.NoValueText;   %The value as shown
         MeasuresText (1,1) logical = true;  %False if text can't really be measured here (see CanMeasureText) - the text is then sized by scaling alone
+        ColumnHeader (1,1) string = "";     %Header of the data column shown - BindToHeaders finds the column from it, so the display follows the column if the columns change
+        IsBound (1,1) logical = true;       %False until the display has found its column, e.g. one loaded from a preset before measurements start - it shows "-" until then
     end
 
     %% Properties (Private)
@@ -104,6 +106,7 @@ classdef BigNumberDisplay < handle
             end
 
             this.Title = string(title);
+            this.ColumnHeader = string(title);
             this.Units = string(units);
             this.ColumnIndex = columnIndex;
 
@@ -166,22 +169,35 @@ classdef BigNumberDisplay < handle
     %% Methods (Public)
     methods (Access = public)
 
-        function UpdateValue(this, dataRow)
-            %Show this display's column of a new data row - called each measurement tick.
-            %NaN shows as "NaN". A row too short to have the column shows "-"
+        function found = BindToHeaders(this, headers, units)
+            %Find this display's column among the data columns, by its header - called when measurements start.
+            %If the column is there, the display shows it (and takes its
+            %units, if the display has none). If not, the display is left
+            %unbound, showing "-", and false is returned
             %
             %Inputs:
-            %   dataRow - the row of values, one per column
+            %   headers - the data columns' headers
+            %   units   - (optional) their units, matching headers
+            %
+            %Outputs:
+            %   found - true if the column was found
 
             arguments
                 this;
-                dataRow (1,:) double;
+                headers {mustBeText};
+                units = [];
             end
 
-            if this.ColumnIndex > numel(dataRow)
-                this.SetDisplayedValue(Palladium.Components.BigNumberDisplay.NoValueText);
+            index = find(string(headers) == this.ColumnHeader, 1);
+            found = ~isempty(index);
+            if found
+                this.ColumnIndex = index;
+                if strlength(this.Units) == 0 && numel(units) >= index && ~ismissing(string(units(index)))
+                    this.SetUnits(string(units(index)));
+                end
+                this.IsBound = true;
             else
-                this.SetDisplayedValue(this.FormatValue(dataRow(this.ColumnIndex)));
+                this.Unbind();
             end
         end
 
@@ -210,6 +226,32 @@ classdef BigNumberDisplay < handle
             this.Units = string(units);
             this.UnitsText.String = this.Units;
             this.Layout();
+        end
+
+        function Unbind(this)
+            %Show "-", with no column, until BindToHeaders finds one.
+
+            this.IsBound = false;
+            this.SetDisplayedValue(Palladium.Components.BigNumberDisplay.NoValueText);
+        end
+
+        function UpdateValue(this, dataRow)
+            %Show this display's column of a new data row - called each measurement tick.
+            %NaN shows as "NaN". A row too short to have the column shows "-"
+            %
+            %Inputs:
+            %   dataRow - the row of values, one per column
+
+            arguments
+                this;
+                dataRow (1,:) double;
+            end
+
+            if ~this.IsBound || this.ColumnIndex > numel(dataRow)
+                this.SetDisplayedValue(Palladium.Components.BigNumberDisplay.NoValueText);
+            else
+                this.SetDisplayedValue(this.FormatValue(dataRow(this.ColumnIndex)));
+            end
         end
 
     end

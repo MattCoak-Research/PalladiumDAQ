@@ -248,6 +248,101 @@ classdef test_GUIUtils < matlab.unittest.TestCase
             testCase.verifyWarningFree(@() Palladium.Utilities.GUIUtils.ShowWarning(label, "Test warning", "Test"));
         end
 
+        %% Window positions
+        function test_ClampRectangle_FullyOnAMonitorIsUnchanged(testCase)
+            monitors = [1 1 1920 1200];
+            rect = [100 200 800 600];
+            testCase.verifyEqual(Palladium.Utilities.GUIUtils.ClampRectangleToMonitors(rect, monitors), rect);
+        end
+
+        function test_ClampRectangle_TopOffTheScreenIsMovedDown(testCase)
+            %The laptop case: a window taller than the space, its top off the screen
+            monitors = [1 1 1920 1200];
+            clamped = Palladium.Utilities.GUIUtils.ClampRectangleToMonitors([100 600 800 700], monitors, 0, 0, 0);
+            testCase.verifyEqual(clamped, [100 501 800 700]);    %Top edge at the top of the monitor (1 + 1200)
+        end
+
+        function test_ClampRectangle_KeepsTheBottomMarginClear(testCase)
+            monitors = [1 1 1920 1200];
+            clamped = Palladium.Utilities.GUIUtils.ClampRectangleToMonitors([100 -50 800 600], monitors, 56);
+            testCase.verifyEqual(clamped(2), 57);
+        end
+
+        function test_ClampRectangle_KeepsRoomForTheTitleBarAndBorders(testCase)
+            monitors = [1 1 1920 1200];
+            clamped = Palladium.Utilities.GUIUtils.ClampRectangleToMonitors([100 600 800 700], monitors, 0, 40, 10);
+            testCase.verifyEqual(clamped(2) + clamped(4), 1201 - 40, "The top edge is a title bar's height below the screen's");
+            clamped = Palladium.Utilities.GUIUtils.ClampRectangleToMonitors([1300 100 800 400], monitors, 0, 0, 10);
+            testCase.verifyEqual(clamped(1) + clamped(3), 1921 - 10);
+        end
+
+        function test_ClampRectangle_ShrinksAWindowBiggerThanTheScreen(testCase)
+            monitors = [1 1 1000 800];
+            clamped = Palladium.Utilities.GUIUtils.ClampRectangleToMonitors([0 0 3000 3000], monitors, 0, 0, 0);
+            testCase.verifyEqual(clamped, [1 1 1000 800]);
+        end
+
+        function test_ClampRectangle_MissingMonitorMovesToThePrimary(testCase)
+            %Saved on a second monitor that is no longer there
+            monitors = [1 1 1920 1200];
+            clamped = Palladium.Utilities.GUIUtils.ClampRectangleToMonitors([3000 400 600 500], monitors, 0, 0, 0);
+            testCase.verifyEqual(clamped, [1321 400 600 500]);
+        end
+
+        function test_ClampRectangle_UsesTheMonitorItMostlyOverlaps(testCase)
+            monitors = [1 1 1920 1200; 1921 468 1920 1080];
+            rect = [2000 500 600 400];      %Entirely on the second monitor
+            testCase.verifyEqual(Palladium.Utilities.GUIUtils.ClampRectangleToMonitors(rect, monitors, 0, 0, 0), rect);
+        end
+
+        function test_WindowLayout_RoundTrip(testCase)
+            fig = uifigure("Visible", "off", "Position", [60 120 420 310]);
+            testCase.addTeardown(@() delete(fig));
+            layout = Palladium.Utilities.GUIUtils.GetWindowLayout(fig);
+            testCase.verifyEqual(layout.State, "normal");
+
+            other = uifigure("Visible", "off", "Position", [300 300 200 200]);
+            testCase.addTeardown(@() delete(other));
+            Palladium.Utilities.GUIUtils.ApplyWindowLayout(other, layout);
+            expected = Palladium.Utilities.GUIUtils.ClampRectangleToMonitors(layout.Position, Palladium.Utilities.GUIUtils.WindowMonitors());
+            testCase.verifyEqual(other.OuterPosition, expected);
+        end
+
+        function test_WindowMonitors_AreReducedByTheDisplayScales(testCase)
+            scales = Palladium.Utilities.GUIUtils.DisplayScales();
+            real = get(groot, "MonitorPositions");
+            testCase.verifyNumElements(scales, size(real, 1));
+            testCase.verifyGreaterThanOrEqual(scales, 1);
+            testCase.verifyEqual(Palladium.Utilities.GUIUtils.WindowMonitors(), [real(:, 1:2), real(:, 3:4) ./ scales], "AbsTol", 1e-9);
+        end
+
+        function test_ReadDisplayScaleQuery_MatchesScreensByPositionAndSize(testCase)
+            %The query lists screens in its own order, top-left origin; MATLAB's has the main screen first
+            file = string(tempname) + ".txt";
+            testCase.addTeardown(@() delete(file));
+            writelines(["1920,-347,1920,1080,96", "0,0,1920,1200,120"], file);
+            monitors = [1 1 1920 1200; 1921 468 1920 1080];
+            scales = Palladium.Utilities.GUIUtils.ReadDisplayScaleQuery(file, monitors);
+            testCase.verifyEqual(scales, [1.25; 1]);
+        end
+
+        function test_ReadDisplayScaleQuery_NothingForAMissingOrMismatchedAnswer(testCase)
+            monitors = [1 1 1920 1200];
+            testCase.verifyEmpty(Palladium.Utilities.GUIUtils.ReadDisplayScaleQuery(string(tempname) + ".txt", monitors));
+            file = string(tempname) + ".txt";
+            testCase.addTeardown(@() delete(file));
+            writelines("0,0,1000,800,120", file);
+            testCase.verifyEmpty(Palladium.Utilities.GUIUtils.ReadDisplayScaleQuery(file, monitors), "Different screen size");
+        end
+
+        function test_WindowLayout_UnreadableLayoutIsIgnored(testCase)
+            fig = uifigure("Visible", "off", "Position", [60 120 420 310]);
+            testCase.addTeardown(@() delete(fig));
+            before = fig.OuterPosition;
+            evalc("Palladium.Utilities.GUIUtils.ApplyWindowLayout(fig, struct(""Position"", [1 2 3]))");
+            testCase.verifyEqual(fig.OuterPosition, before);
+        end
+
     end
 
 end

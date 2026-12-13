@@ -288,6 +288,20 @@ classdef Controller < handle
             view.AssignControllersAndHookUpEvents(this, this.TimingLoopController, this.InstrumentController);
         end
 
+        function BindBigNumberDisplays(this)
+            %Have each open Big Number Display find its column by header among the current data columns.
+            %Called when measurements are initialised. A display whose
+            %column isn't there shows "-", and one warning is logged
+
+            this.BigNumberDisplays = this.BigNumberDisplays(isvalid(this.BigNumberDisplays));
+            for k = 1 : numel(this.BigNumberDisplays)
+                display = this.BigNumberDisplays(k);
+                if ~display.BindToHeaders(this.Headers, this.Units)
+                    Palladium.Logging.Logger.Log("Warning", "Big Number Display: there is no data column called " + display.ColumnHeader + " - it will show -");
+                end
+            end
+        end
+
         function CacheInstrumentCommand(this, instrument, command, controlName, Settings)
             %Queue a command for an instrument (or one of its controls), to run at the start of the next tick.
             %Passes through to the CommandController. Used by
@@ -341,6 +355,12 @@ classdef Controller < handle
             %Names of all the instrument classes that can be added, MATLAB and Python.
 
             classNames = this.InstrumentController.ListOfAvailableInstrumentClassNameStrings;
+        end
+
+        function displays = GetBigNumberDisplays(this)
+            %The open Big Number Display windows, for saving in a preset.
+
+            displays = this.BigNumberDisplays(isvalid(this.BigNumberDisplays));
         end
 
         function instRef = GetInstrumentFromName(this, instName)
@@ -580,6 +600,11 @@ classdef Controller < handle
                 Settings.ConfigFilePath = [];                  % Default is blank ([]) - enter a filepath instead to override default Config json file loading and pass in the path for another settings file to be loaded from
             end
 
+            %Ask Windows for the screens' display scaling in the background
+            %(about 6 seconds), so the main window can be kept on a screen
+            %when it opens - see GUIUtils.DisplayScales
+            Palladium.Utilities.GUIUtils.StartDisplayScaleQuery();
+
             %Initialise the Controller, loading and applying settings etc
             try
                 %Load settings from .json config files in the Settings directory
@@ -797,6 +822,9 @@ classdef Controller < handle
                 this.PlottingController.UpdatePlotVariableNames(this.Headers);
                 this.PlottingController.ClearPlots();
 
+                %Big Number Displays find their columns again by header
+                this.BindBigNumberDisplays();
+
                 %Refresh the Sequence Controller, as instrument names etc
                 %may have changed
                 this.SequenceEditorController.RefreshInstrumentNames();
@@ -973,6 +1001,16 @@ classdef Controller < handle
             %Display a status message in the logger
             this.Log("Info", "Palladium loaded", "Green", "Ready");
 
+            %The window can start with its top (and title bar) off the
+            %screen - move it fully onto one
+            try
+                if ~isempty(this.UIFigureHandle) && isvalid(this.UIFigureHandle)
+                    Palladium.Utilities.GUIUtils.ClampToScreen(this.UIFigureHandle);
+                end
+            catch err
+                Palladium.Logging.Logger.Log("Warning", "Could not move the main window onto the screen: " + string(err.message));
+            end
+
             try
                 %Let the user interact with the GUI now it is loaded and ready
                 notify(this, "Loaded");
@@ -1061,6 +1099,52 @@ classdef Controller < handle
                 this.BigNumberDisplays(end+1) = display;
             catch err
                 this.HandleError("Error opening a Big Number Display", err);
+                display = [];
+            end
+        end
+
+        function display = OpenBigNumberDisplayFromPreset(this, spec)
+            %Open a Big Number Display from a preset's entry for it, in its saved place, before there is any data.
+            %The display shows "-" until measurements start, when it finds
+            %its column by header (BindBigNumberDisplays) - or straight
+            %away if the data columns are already known. A display whose
+            %column isn't there stays at "-". Problems are logged as
+            %warnings, and no display opened
+            %
+            %Inputs:
+            %   spec - struct with Header, and optionally Units, SignificantFigures, NumberFormat and Layout (Position and State, see GUIUtils.GetWindowLayout)
+            %
+            %Outputs:
+            %   display - the Palladium.Components.BigNumberDisplay, or [] if none was opened
+
+            display = [];
+            try
+                assert(isstruct(spec) && isfield(spec, "Header") && strlength(string(spec.Header)) > 0, "OpenBigNumberDisplayFromPreset:NoHeader", "A Big Number Display entry has no Header");
+
+                units = "";
+                if isfield(spec, "Units")
+                    units = string(spec.Units);
+                end
+                display = Palladium.Components.BigNumberDisplay(string(spec.Header), units, 1);
+                this.BigNumberDisplays(end+1) = display;
+                display.Unbind();
+                if isfield(spec, "SignificantFigures")
+                    display.SignificantFigures = spec.SignificantFigures;
+                end
+                if isfield(spec, "NumberFormat")
+                    display.NumberFormat = string(spec.NumberFormat);
+                end
+                if isfield(spec, "Layout")
+                    Palladium.Utilities.GUIUtils.ApplyWindowLayout(display.Figure, spec.Layout);
+                end
+                if ~isempty(this.Headers)
+                    display.BindToHeaders(this.Headers, this.Units);
+                end
+            catch err
+                Palladium.Logging.Logger.Log("Warning", "Preset: could not open a Big Number Display: " + string(err.message));
+                if ~isempty(display) && isvalid(display)
+                    delete(display);
+                end
                 display = [];
             end
         end
