@@ -192,13 +192,30 @@ classdef test_MagnetControl < matlab.unittest.TestCase
             end
         end
 
-        function HeaterToggleChangesColourWithStateTest(testCase)
+        function HeaterTooltipExplainsTheStateAndWhatClickingDoesTest(testCase)
             [~, cont] = testCase.addMagnet(true);
             toggle = testCase.toggleOf(cont);
-            offColour = toggle.BackgroundColor;
+            offTip = string(strjoin(string(toggle.Tooltip), newline));
+            testCase.verifySubstring(offTip, "heater is OFF");
+            testCase.verifySubstring(offTip, "PERSISTENT");
+            testCase.verifySubstring(offTip, "Clicking turns the heater ON");
+
             evalc("cont.SetSwitchHeater(true)");
             testCase.waitFor(1.5);
-            testCase.verifyNotEqual(toggle.BackgroundColor, offColour);
+
+            onTip = string(strjoin(string(toggle.Tooltip), newline));
+            testCase.verifySubstring(onTip, "heater is ON");
+            testCase.verifySubstring(onTip, "DRIVEN");
+            testCase.verifySubstring(onTip, "Clicking turns the heater OFF");
+        end
+
+        function CommandButtonsHaveTooltipsTest(testCase)
+            [~, cont] = testCase.addMagnet(false);
+            panel = struct(struct(cont).GUIView);
+            for button = [panel.HoldButton, panel.ToSetpointButton, panel.RampToZeroButton, panel.SetSetPointButton, panel.SetRampRateButton]
+                testCase.verifyNotEmpty(char(strjoin(string(button.Tooltip), "")), button.Text + " has a tooltip");
+            end
+            testCase.verifySubstring(string(strjoin(string(panel.RampToZeroButton.Tooltip), newline)), "as fast as possible");
         end
 
         function PressingTheToggleSwitchesTheHeaterTest(testCase)

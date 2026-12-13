@@ -64,6 +64,7 @@ classdef MagnetController < Palladium.Core.InstrumentControlBase
                 comp.SetSetpointLimits(instrRef.FieldLimits_T);
             end
 
+            comp.ArrangeCommandButtons();
             if hasSwitch
                 comp.AddPersistentSwitchControls(@(turnOn)this.HeaterButtonPushed(turnOn));
                 this.HasHeaterToggle = true;
