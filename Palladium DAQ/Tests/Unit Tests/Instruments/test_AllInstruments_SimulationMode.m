@@ -14,8 +14,13 @@ classdef test_AllInstruments_SimulationMode < matlab.unittest.TestCase
         function MeasureMatchesHeaders(testCase, Driver)
             %PPMS simulates through Quantum Design's own .NET libraries:
             %QDInterface.dll (bundled) and QDInstrument.dll, which users
-            %install from Quantum Design - so it can't be run here
-            testCase.assumeFalse(Driver == "PPMS", "PPMS needs Quantum Design's QDInstrument.dll (installed separately, Windows only), even in simulation");
+            %install from Quantum Design (it is licensed, so it is not in
+            %git) - so it runs only on a Windows machine that has them
+            driversDir = "";
+            if Driver == "PPMS"
+                driversDir = ppmsDriversDirectory();
+                testCase.assumeTrue(strlength(driversDir) > 0, "PPMS needs Quantum Design's QDInstrument.dll (installed separately, Windows only), even in simulation. It was not found in Instrument Drivers/Quantum Design/PPMS Communication in the user files folder set in the Palladium config");
+            end
 
             if Driver == "TemplateInstrumentClass"
                 %The template isn't in a namespace folder - it becomes a
@@ -24,6 +29,9 @@ classdef test_AllInstruments_SimulationMode < matlab.unittest.TestCase
                 instr = TemplateInstrumentClass();
             else
                 instr = feval("Palladium.Instruments." + Driver);
+            end
+            if driversDir ~= ""
+                instr.InstrumentDriversDir = driversDir;    %As Palladium sets it when the instrument is added
             end
             testCase.addTeardown(@() testCase.disconnectIfConnected(instr));
 
@@ -60,6 +68,29 @@ excluded = "TestInstrument";    %Scratch instrument for prototyping new features
 files = dir(fullfile(sourceRoot(), "+Palladium", "+Instruments", "*.m"));
 names = erase(string({files.name}), ".m");
 names = cellstr([setdiff(names, excluded), "TemplateInstrumentClass"]);
+end
+
+function folder = ppmsDriversDirectory()
+%The user files folder's Instrument Drivers folder, if it holds both PPMS dlls, else "". The user files folder is the one in the Palladium config (read only - never created here), so this is empty on a machine with no config, such as CI
+folder = "";
+if ~ispc
+    return;
+end
+try
+    configIO = Palladium.Utilities.ConfigIO();
+    configPath = configIO.GetConfigPath(ApplicationDir=sourceRoot());
+    if ~isfile(configPath)
+        return;
+    end
+    config = readstruct(configPath);
+    candidate = fullfile(string(config.PathSettings.UserFilesDirectory), "Palladium DAQ - User Files", "Instrument Drivers");
+    commDir = fullfile(candidate, "Quantum Design", "PPMS Communication");
+    if isfile(fullfile(commDir, "QDInstrument.dll")) && isfile(fullfile(commDir, "QDInterface.dll"))
+        folder = candidate;
+    end
+catch
+    %No readable config - the test is skipped
+end
 end
 
 function folder = sourceRoot()
