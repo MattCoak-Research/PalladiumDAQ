@@ -539,7 +539,12 @@ classdef MercuryITC < Palladium.Core.Instrument
                 return;
             end
 
-            resultString = string(this.QueryString(string(readPrefix) + string(command)));
+            %Check the reply is for this command - not left over from an earlier one (see QueryEcho)
+            stem = "";
+            if string(readPrefix) == "READ:"
+                stem = string(command);
+            end
+            resultString = string(this.QueryEcho(string(readPrefix) + string(command), stem));
         end
 
         function SetFlowAuto(this, deviceAddress, isAuto)
@@ -787,7 +792,8 @@ classdef MercuryITC < Palladium.Core.Instrument
                 return;
             end
 
-            resultString = char(this.QueryString("SET:" + string(command)));
+            stem = regexprep(string(command), ":[^:]*$", "");  %The noun, without the value
+            resultString = char(this.QueryEcho("SET:" + string(command), stem));
         end
 
         function info = StartTemperatureRamp(this, deviceAddress, target_K, time_min)

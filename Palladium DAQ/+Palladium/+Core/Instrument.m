@@ -448,6 +448,58 @@ classdef(Abstract) Instrument < Palladium.Core.Entity
             end
         end
 
+        function val = QueryEcho(this, command, stem)
+            %Send a query to an instrument that echoes the command in its reply (the Mercury iTC and iPS), and check the reply is for this command.
+            %Replies are matched to commands only by their order, so one
+            %reply lost or left over (e.g. after a timeout) makes every
+            %later query read the previous one's reply. If the reply does
+            %not start with stem (after any STAT: and SET:), the next reply
+            %is read, up to three times, with a short timeout, in case the
+            %right one is waiting behind a stray one. If none is right the
+            %first reply is returned unchanged, with a warning in the log
+            %
+            %Inputs:
+            %   command - the query to send, e.g. "READ:DEV:MB1.T1:TEMP:LOOP:TSET"
+            %   stem    - what the echo should start with, e.g. "DEV:MB1.T1:TEMP:LOOP:TSET". Empty skips the check
+            %
+            %Outputs:
+            %   val - the reply, as QueryString
+
+            arguments
+                this;
+                command (1,1) string;
+                stem (1,1) string;
+            end
+
+            val = this.QueryString(command);
+            if stem == "" || this.SimulationMode || Palladium.Core.Instrument.EchoMatches(val, stem)
+                return;
+            end
+
+            first = val;
+            Palladium.Logging.Logger.Log("Debug", this.Name + ": the reply to '" + command + "' was '" + string(first) + "' - looking for the right one");
+            try
+                handle = this.DeviceHandle;
+                if isprop(handle, "Timeout")
+                    oldTimeout = handle.Timeout;
+                    handle.Timeout = 1;
+                    restore = onCleanup(@() set(handle, "Timeout", oldTimeout)); %#ok<NASGU>
+                end
+                for k = 1:3
+                    next = strip(string(this.ReadString()));
+                    if Palladium.Core.Instrument.EchoMatches(next, stem)
+                        val = next;
+                        Palladium.Logging.Logger.Log("Warning", this.Name + ": a stray reply ('" + string(first) + "') was waiting ahead of the reply to '" + command + "' - skipped it");
+                        return;
+                    end
+                end
+            catch
+                %Nothing more to read - fall through
+            end
+            val = first;
+            Palladium.Logging.Logger.Log("Warning", this.Name + ": the reply to '" + command + "' was '" + string(first) + "', not the echo of the command - using it anyway");
+        end
+
         function val = QueryString(this, command)
             %Send a query and return the reply as text.
             %In SimulationMode, returns 'null'
@@ -1103,6 +1155,14 @@ classdef(Abstract) Instrument < Palladium.Core.Entity
                 msg = msg + "No GPIB instruments were found on any board (index " + boardIndex + " tried) - check the board index, address, cabling and power.";
             end
             msg = msg + newline + "VISA error: " + originalMessage;
+        end
+
+        function tf = EchoMatches(reply, stem)
+            %True if a Mercury-style reply (STAT:, then optionally SET:, then the command's noun) is for the noun stem.
+            body = strip(string(reply));
+            body = regexprep(body, "^STAT:", "", "ignorecase");
+            body = regexprep(body, "^SET:", "", "ignorecase");
+            tf = startsWith(body, stem, "IgnoreCase", true);
         end
 
         function name = GPIBResourceName(boardIndex, primaryAddress, secondaryAddress)
