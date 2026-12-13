@@ -370,6 +370,7 @@ classdef ComServerProcess < handle
 
         function script = BuildScript(folder, progId, createObjectScript)
             %The PowerShell the process runs: create the object, then answer requests until told to quit.
+            %File reads and writes are retried for a couple of seconds: MATLAB, a virus scanner or the like can hold a request or reply file for a moment, and one failed attempt outside the try block would end the process (exit code 1) and fail the call - seen as an intermittent test failure
 
             quote = @(text) "'" + replace(string(text), "'", "''") + "'";
             if strlength(createObjectScript) == 0
@@ -382,10 +383,14 @@ classdef ComServerProcess < handle
                 "$progId = " + quote(progId)
                 "$utf8 = New-Object System.Text.UTF8Encoding $false"
                 "Add-Type -TypeDefinition @'" + newline + Palladium.Utilities.ComServerProcess.DialogCloserSource() + newline + "'@"
+                "function Retry($action) {"
+                "    for ($i = 1; $i -le 100; $i++) {"
+                "        try { return (& $action) } catch { if ($i -eq 100) { throw }; Start-Sleep -Milliseconds 20 }"
+                "    }"
+                "}"
                 "function Send($obj) {"
                 "    $tmp = Join-Path $dir 'resp.tmp'"
-                "    [IO.File]::WriteAllText($tmp, ($obj | ConvertTo-Json -Compress -Depth 4), $utf8)"
-                "    Move-Item -LiteralPath $tmp -Destination (Join-Path $dir 'resp.json') -Force"
+                "    Retry { [IO.File]::WriteAllText($tmp, ($obj | ConvertTo-Json -Compress -Depth 4), $utf8); Move-Item -LiteralPath $tmp -Destination (Join-Path $dir 'resp.json') -Force }"
                 "}"
                 "try {"
                 "    $com = & { " + createObjectScript + " }"
@@ -397,10 +402,10 @@ classdef ComServerProcess < handle
                 "$reqFile = Join-Path $dir 'req.json'"
                 "while ($true) {"
                 "    if (-not (Test-Path -LiteralPath $reqFile)) { Start-Sleep -Milliseconds 10; continue }"
-                "    $req = [IO.File]::ReadAllText($reqFile, $utf8) | ConvertFrom-Json"
-                "    Remove-Item -LiteralPath $reqFile -Force"
+                "    $req = Retry { [IO.File]::ReadAllText($reqFile, $utf8) } | ConvertFrom-Json"
+                "    Retry { Remove-Item -LiteralPath $reqFile -Force }"
                 "    if ($req.fn -eq '__quit') { break }"
-                "    [IO.File]::AppendAllText((Join-Path $dir 'trace.txt'), ([string]$req.id + ' ' + $req.fn + [Environment]::NewLine))"
+                "    try { Retry { [IO.File]::AppendAllText((Join-Path $dir 'trace.txt'), ([string]$req.id + ' ' + $req.fn + [Environment]::NewLine)) } } catch { }"
                 "    $dialogs = @()"
                 "    if ($req.dismiss) { [PalladiumDialogCloser]::Start() }"
                 "    try {"
