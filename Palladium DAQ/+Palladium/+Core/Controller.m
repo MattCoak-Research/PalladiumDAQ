@@ -869,13 +869,28 @@ classdef Controller < handle
             success = true;
         end
 
-        function InstrumentPropertyChanged(this, instr)
+        function InstrumentPropertyChanged(this, instr, propertyName)
             %Log an instrument's settings change and refresh the Sequence Editor's instrument names.
             %Called by the InstrumentController when an instrument raises
             %PropertyChanged
+            %
+            %Inputs:
+            %   instr        - the instrument
+            %   propertyName - (optional) the property that changed; it is logged with its new value
+
+            arguments
+                this;
+                instr;
+                propertyName (1,1) string = "";
+            end
 
             %Display a status message in the logger
-            this.Log("Info", instr.Name + " Property Changed", "Green", instr.Name + " Property Changed");
+            if strlength(propertyName) > 0
+                message = instr.Name + ": " + propertyName + " = " + this.DescribeValue(instr.(propertyName));
+            else
+                message = instr.Name + " Property Changed";
+            end
+            this.Log("Info", message, "Green", message);
 
             %Run a refresh on the Sequence Editor, as instrument names may
             %have changed
@@ -1558,6 +1573,18 @@ classdef Controller < handle
             end
             Palladium.Utilities.PathUtils.EnsureDirectoryExists(destDir);
             Palladium.Utilities.PathUtils.CopyFiles(fileName, sourceDir, destDir, Overwrite=false);
+        end
+
+        function text = DescribeValue(~, value)
+            %A property's value as short text for the log - long values are cut off, and ones that can't be shown as text are described by their size and class
+            try
+                text = Palladium.Utilities.GUIUtils.ToScalarString(value);
+            catch
+                text = "[" + join(string(size(value)), "x") + " " + string(class(value)) + "]";
+            end
+            if strlength(text) > 80
+                text = extractBefore(text, 78) + "...";
+            end
         end
 
         function EnsureUserFilesDirExists(this, pathToDir)

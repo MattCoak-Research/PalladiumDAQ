@@ -64,6 +64,7 @@ classdef(Abstract) Instrument < Palladium.Core.Entity
     %% Properties (Public, Private Set)
     properties(GetAccess = public, SetAccess = private)
         IsConnected (1,1) logical = false;  %True between Connect and Disconnect - in Debug mode too. UpdateAndMeasure errors when false
+        LastChangedPropertyName (1,1) string = "";  %The GUI setting that raised the latest PropertyChanged (the event's own Source is the instrument, so it can't say), for the log
     end
 
     %% Properties (Protected)
@@ -1162,12 +1163,13 @@ classdef(Abstract) Instrument < Palladium.Core.Entity
     %% Methods (Private)
     methods (Access = private)
 
-        function HandlePropEvents(this, ~, evnt)
+        function HandlePropEvents(this, src, evnt)
             %Raise PropertyChanged when a SetObservable property changes.
             %Listener for each property's PostSet event, passing the event on
             %so the GUI updates
 
             %Trigger event
+            this.LastChangedPropertyName = string(src.Name);
             notify(this, "PropertyChanged", evnt);
         end
 

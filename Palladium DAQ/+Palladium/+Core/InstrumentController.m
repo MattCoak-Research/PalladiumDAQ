@@ -828,7 +828,7 @@ classdef InstrumentController < handle
             %Pass an instrument's PropertyChanged event on to the Controller.
 
             instr = evnt.AffectedObject;
-            this.Controller.InstrumentPropertyChanged(instr);
+            this.Controller.InstrumentPropertyChanged(instr, instr.LastChangedPropertyName);
         end
 
         function RegisterEventListener(this, listnr)

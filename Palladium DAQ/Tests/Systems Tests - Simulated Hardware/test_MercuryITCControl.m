@@ -236,6 +236,19 @@ classdef test_MercuryITCControl < matlab.unittest.TestCase
             testCase.verifyEqual(s.RampRate_KPerMin, (4 - 1.5) / 5, AbsTol=1e-9);
         end
 
+        function PropertyChangeIsLoggedWithTheNameAndNewValueTest(testCase)
+            [instr, ~] = testCase.addITC();
+
+            instr.Name = "MyITC";
+            instr.Channel_1_Alias = "Sample";
+
+            logFiles = dir(fullfile(TestHelpers.TestingPaths.DataFilesDir(), "Logs", "*.txt"));
+            testCase.assertNotEmpty(logFiles);
+            logText = strjoin(arrayfun(@(f) string(fileread(fullfile(f.folder, f.name))), logFiles), newline);
+            testCase.verifySubstring(logText, "MyITC: Name = MyITC");
+            testCase.verifySubstring(logText, "MyITC: Channel_1_Alias = Sample");
+        end
+
         function SensorDropDownOffersTheCatalogueAndSwitchesTest(testCase)
             [~, cont] = testCase.addITC();
             ps = testCase.panelState(cont);
