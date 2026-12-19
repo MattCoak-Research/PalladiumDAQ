@@ -73,11 +73,10 @@ Follow the [Code and comment conventions](developers/code-conventions.md) for th
 The constructor sets the driver's defaults. It must work with no arguments and with no hardware connected: connecting happens later, when measurements start. In it:
 
 * `DefineSupportedConnectionTypes` lists the connections the instrument supports, from `Debug`, `GPIB`, `Ethernet`, `Serial`, `USB` and `VISA` (always include `Debug`)
-* Set default addresses, such as `GPIB_Address`, and connection settings in `this.ConnectionSettings`:
+* Set default addresses, such as `GPIB_Address` (and `GPIB_BoardIndex`, the GPIB interface board, default 0 - both are GUI settings), and connection settings in `this.ConnectionSettings`:
 
 | Setting | Default | Used for |
 | --- | --- | --- |
-| `GPIB_BoardIndex` | 0 | GPIB interface board |
 | `GPIB_SecondaryAddress` | `[]` (none) | GPIB secondary address, for the few instruments that need one (e.g. 1 for the Mercury iTC) |
 | `GPIB_Terminators` | `["CR/LF", "CR/LF"]` | GPIB read and write terminators |
 | `GPIB_Timeout` | 10 | GPIB timeout, in seconds |
@@ -152,7 +151,8 @@ this.DefineInstrumentControl(Name = "Sweep Control", ClassName = "SweepControlle
 | `SweepController_Ramp` | Ramps an output (such as a magnet's field) to each target, and waits until it gets there | `SetRampingToTarget(target, rate, settings)`, `AbortRamp()`, `CheckRampStatus(...)`, `GetSweepUnitsString()` |
 | `ScanController` | Runs a slow measurement, such as a network analyser scan, over many ticks and saves each scan to its own file | `RunScan()`, `CheckScanComplete()`, `GetCompletedScanData()`, `GetScanHeaders()` |
 | `LakeshoreHeaterControl` | Setpoint, ramp, PID and heater panel for Lake Shore temperature controllers | `CollectHeaterControlSettings()`, and `ApplySettings` (below) |
-| `MagnetController` | Control panel for magnet power supplies | `SetState_Hold()`, `SetState_RampToZero()`, `SetState_RampToSetPoint()`, `SetRampRate_TeslaMin(rate)`, `SetTargetField(field)`, `GatherStatusStructForControlPanel()` |
+| `MercuryITCController` | Control Loop Configuration panel for the Mercury iTC: sensor, heater, gas flow, set point and PID, each with an Auto/Manual toggle, as on the front panel, and a Quick Sweep section that ramps the set point to a target in a given time (the instrument's ramp mode) | `GetTemperatureSensorAddresses()`, `GetLoopStatus(sensor)`, `EnablePIDControl(sensor)`, `DisablePIDControl(sensor)`, `SetHeaterPercent`, `SetFlowAuto`, `SetFlowPercent`, `SetSetpointSweep`, `SetTemperatureSetpoint`, `SetPIDAuto`, `SetPIDValue`, `SetRampEnabled`, `StartTemperatureRamp` and `StopTemperatureRamp` (each taking the sensor address first) |
+| `MagnetController` | Control panel for magnet power supplies | `SetState_Hold()`, `SetState_RampToZero()`, `SetState_RampToSetPoint()`, `SetRampRate_TeslaMin(rate)`, `SetTargetField(field)`, `GatherStatusStructForControlPanel()`. Optional, for a magnet with a persistent switch: a `HasPersistentSwitch` property and `SetSwitchHeater(turnOn)`, which add a Heater ON/OFF toggle and a Magnet Field row (the status struct then gives `SwitchHeaterOn` and `MagnetField_T`); a `FieldLimits_T` property sets the setpoint box's range; a `QuenchAlarmMask` property adds the Clamped / Rate Limit / Quench indicators (status struct fields `Clamped`, `RateLimited`, `Quench`) |
 
 See the drivers that use each control for examples - Keithley2410 for the stepped sweep, MercuryIPS for ramps and the magnet controller, HP_8722ES_NetworkAnalyser for scans, and Lakeshore331 for the heater control.
 
@@ -175,7 +175,7 @@ function height = CreateSetupControls(this, parent)
     grid = uigridlayout(parent, [1 1]);
     uibutton(grid, "Text", "Zero the offset", "ButtonPushedFcn", @(~, ~) this.ZeroOffset());
     height = 60;
-end
+end 
 ```
 
 The area appears between the settings and the Instrument Controls, and the settings shrink to make room. By default the method adds nothing and returns 0, and there is no area. The controls are disabled while measurements run. The PicoVNA driver uses this for its calibration file and Run Calibration buttons.

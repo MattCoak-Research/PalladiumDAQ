@@ -6,6 +6,12 @@ classdef MercuryIPS < Palladium.Core.Instrument
     %ramps the field through a sequence of target points. The persistent
     %switch heater can be read and set from scripts.
     %
+    %While measuring, the helium and nitrogen levels (from the level meter
+    %board LevelMeterUID) are written to the log file when measurements start
+    %and every 10 minutes after, unless `LogLevelsToLogFile` is off. This is
+    %separate from the optional LogHeliumLevel and LogNitrogenLevel data
+    %columns.
+    %
     %The MercuryiPS uses the same SCPI-like `READ:`/`SET:` protocol as the
     %MercuryITC (see `MercuryITC`), from chapter 10 "Command Reference
     %Guide" of the MercuryiPS Operator's Manual (Issue 14, Mar 2016,
@@ -33,6 +39,17 @@ classdef MercuryIPS < Palladium.Core.Instrument
         FieldDecimals = 5;
     end
 
+    %% Properties (Private)
+    properties(Access = private)
+        LevelLogWarned (1,1) logical = false;                   %true once a failure to read the levels for the log has been reported, so it is reported once
+        SimulatedSwitchHeaterOn (1,1) logical = false;          %Heater state in SimulationMode, so the Magnet Control can be tried without hardware
+    end
+
+    %% Properties (Private, readable by tests)
+    properties(Access = {?Palladium.Instruments.MercuryIPS, ?matlab.unittest.TestCase})    %Private, but unit tests can set it to test the 10-minute interval
+        LastLevelLog (1,1) datetime = NaT;                      %When the levels were last written to the log file, NaT before the first time since connecting
+    end
+
     %% Properties (Public)
     properties(Access = public)
         FullName = "Oxford Instruments MercuryiPS";             %Full name, displayed in the GUI
@@ -47,12 +64,26 @@ classdef MercuryIPS < Palladium.Core.Instrument
         %UID of the magnet power supply to address: an axis group, e.g. "GRPZ" (the default) or "GRPX"/"GRPY" on a vector magnet, or a board, e.g. "PSU.M1". GetDeviceCatalog lists them.
         AxisAddress {mustBeTextScalar} = "GRPZ";
 
-        FieldLimits_T (1,2) double = [-16 16];                  %Lowest and highest target field allowed in the Sweep Control, in T
+        FieldLimits_T (1,2) double = [-16 16];                  %Lowest and highest target field allowed in the Sweep Control and Magnet Control, in T
+
+        %true if the magnet has a persistent switch. Shows the switch heater row, with the heater buttons and the magnet (persistent) field, in the Magnet Control, and reads the heater state with each status update. The supply cannot be asked whether a switch is fitted over SCPI, so set this to match the magnet
+        HasPersistentSwitch (1,1) logical = true;
+
+        %Which bits of the supply's alarm flags (STAT, read by GetAlarmFlags) mean a quench, for the Quench indicator of the Magnet Control. 0 (the default) turns the indicator off: the manual does not list the bits over SCPI. Read GetAlarmFlags in normal running and during a quench, and set this to the bits that differ
+        QuenchAlarmMask (1,1) double {mustBeInteger, mustBeNonnegative} = 0;
+
+        SwitchTimeFallback_s (1,1) double {mustBeNonnegative} = 60;     %Time the Magnet Control waits after the heater is switched, in s, if the supply's own switch time (SWONT/SWOFT) cannot be read
+
+        %Persistent (magnet) field and current columns. The field is the first column, the current follows the output current. Needs a magnet with a persistent switch - without one the reading may give an error on every tick, so turn LogPersistentField off
+        LogPersistentField (1,1) logical = true;                %true: record the field in the magnet (SIG:PFLD, as "Magnet (T)" on the front panel) - the assumed field, which differs from the Field (Current Leads) when the magnet is persistent
+        LogPersistentCurrent (1,1) logical = false;             %true: also record the persistent current in the magnet (SIG:PCUR, in A)
 
         %Optional extra data columns, after the field and current. They are off by default, as an instrument without the board gives an error on every reading
         LogHeliumLevel (1,1) logical = false;                   %true: also record the helium level (%), read from the level meter board LevelMeterUID
         LogNitrogenLevel (1,1) logical = false;                 %true: also record the nitrogen level (%), read from the level meter board LevelMeterUID
         LogTemperature (1,1) logical = false;                   %true: also record the temperature (K), read from the temperature sensor TemperatureUID
+
+        LogLevelsToLogFile (1,1) logical = true;                %true: write the helium and nitrogen levels (%) to the log file when measurements start, and every 10 minutes after (read from the level meter board LevelMeterUID). A level that cannot be read is reported once; turn this off for a supply with no level meter board
 
         LevelMeterUID {mustBeTextScalar} = "DB1.L1";            %UID of the level meter board, e.g. "DB1.L1". GetDeviceCatalog lists them (type LVL)
         TemperatureUID {mustBeTextScalar} = "MB1.T1";           %UID of the temperature sensor, e.g. "MB1.T1" (motherboard) or "DB4.T1". GetDeviceCatalog lists them (type TEMP)
@@ -136,9 +167,15 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %Read the field, current, ramp rate, set point and ramp status, for the Magnet Control tab.
             %
             %Outputs:
-            %   statusStruct - struct with fields Current_A, Field_T,
-            %                  RampRate_Tmin, SetPoint_T and StatusString (the
-            %                  SweepStatus from GetStatus, e.g. "Hold")
+            %   statusStruct - struct with fields Current_A, Field_T (from the
+            %                  leads' current), RampRate_Tmin, SetPoint_T and
+            %                  StatusString (the SweepStatus from GetStatus, e.g.
+            %                  "Hold"). If HasPersistentSwitch is on, also
+            %                  MagnetField_T (the field in the magnet, SIG:PFLD)
+            %                  and SwitchHeaterOn (logical). Always the logical
+            %                  indicators Clamped, RateLimited and Quench, as on
+            %                  the front panel (see IsRateLimited and IsQuenched
+            %                  for how they are found)
 
             statusStruct.Current_A = this.GetCurrent();
             statusStruct.Field_T = this.GetField();
@@ -147,6 +184,36 @@ classdef MercuryIPS < Palladium.Core.Instrument
 
             status = this.GetStatus();
             statusStruct.StatusString = status.SweepStatus;
+
+            if this.HasPersistentSwitch
+                statusStruct.MagnetField_T = this.GetPersistentField();
+                statusStruct.SwitchHeaterOn = status.SwitchHeaterStatus == "On";
+            end
+
+            %The front panel's Clamped, Rate Limit and Quench indicators
+            statusStruct.Clamped = status.SweepStatus == "Clamped";
+            statusStruct.RateLimited = this.IsRateLimited(status.SweepStatus, statusStruct.RampRate_Tmin);
+            statusStruct.Quench = this.IsQuenched();
+        end
+
+        function flags = GetAlarmFlags(this)
+            %Read the supply's alarm flags (STAT), as a number whose bits are the flags.
+            %The reply is in hex; the manual does not say what each bit
+            %means over SCPI, so this is for finding which bits go with a
+            %quench - see QuenchAlarmMask
+            %
+            %Outputs:
+            %   flags - the alarm flags, 0 in SimulationMode
+
+            if this.SimulationMode
+                flags = 0;
+                return;
+            end
+
+            reply = char(this.GetPSUString(this.AxisAddress, "STAT"));
+            hexDigits = regexp(reply, '(?:0[xX])?([0-9A-Fa-f]+)$', 'tokens', 'once');
+            assert(~isempty(hexDigits), "MercuryIPS:AlarmFlagsNotRead", "%s", "Could not read hex alarm flags from the reply: " + string(reply));
+            flags = hex2dec(hexDigits{1});
         end
 
         function rampRate_Amin = GetActualCurrentRampRate(this)
@@ -262,17 +329,31 @@ classdef MercuryIPS < Palladium.Core.Instrument
 
         function [Headers, Units] = GetHeaders(this)
             %Data column headers and units for the values returned by Measure.
-            %Field and current, then the helium level, nitrogen level and
-            %temperature if LogHeliumLevel, LogNitrogenLevel and
-            %LogTemperature are on
+            %The magnet field first (if LogPersistentField is on), then the
+            %field from the current in the leads and the output current,
+            %then the persistent current, helium level, nitrogen level and
+            %temperature if LogPersistentCurrent, LogHeliumLevel,
+            %LogNitrogenLevel and LogTemperature are on
             %
             %Outputs:
-            %   Headers - e.g. [Name + " - Field (T)", Name + " - Current (A)"]
-            %   Units   - e.g. ["T", "A"]
+            %   Headers - e.g. [Name + " - Magnet (T)", Name + " - Field (Current Leads) (T)", Name + " - Current (A)"]
+            %   Units   - e.g. ["T", "T", "A"]
 
-            Headers = [this.Name + " - Field (T)", this.Name + " - Current (A)"];
-            Units = ["T", "A"];
+            Headers = strings(1, 0);
+            Units = strings(1, 0);
 
+            if this.LogPersistentField
+                Headers(end+1) = this.Name + " - Magnet (T)";
+                Units(end+1) = "T";
+            end
+
+            Headers(end+1:end+2) = [this.Name + " - Field (Current Leads) (T)", this.Name + " - Current (A)"];
+            Units(end+1:end+2) = ["T", "A"];
+
+            if this.LogPersistentCurrent
+                Headers(end+1) = this.Name + " - Persistent current (A)";
+                Units(end+1) = "A";
+            end
             if this.LogHeliumLevel
                 Headers(end+1) = this.Name + " - Helium level (%)";
                 Units(end+1) = "%";
@@ -384,11 +465,15 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %Outputs:
             %   status - struct with fields SweepStatus ("Hold", "Ramping To Set
             %            Point", "Ramping To Zero" or "Clamped") and
-            %            SwitchHeaterStatus ("On" or "Off")
+            %            SwitchHeaterStatus ("On" or "Off", or "No Switch" if
+            %            HasPersistentSwitch is off, when the heater is not read)
 
             if this.SimulationMode
                 status.SweepStatus = "Hold";
-                status.SwitchHeaterStatus = "Off";
+                status.SwitchHeaterStatus = this.SwitchHeaterString(this.SimulatedSwitchHeaterOn);
+                if ~this.HasPersistentSwitch
+                    status.SwitchHeaterStatus = "No Switch";
+                end
                 return;
             end
 
@@ -402,10 +487,10 @@ classdef MercuryIPS < Palladium.Core.Instrument
                     error("MercuryIPS:UnrecognisedRampAction", "%s", "Error parsing MercuryiPS status - ramp action code " + string(actionCode) + " not recognised.");
             end
 
-            if this.GetSwitchHeaterOn()
-                status.SwitchHeaterStatus = "On";
+            if ~this.HasPersistentSwitch
+                status.SwitchHeaterStatus = "No Switch";
             else
-                status.SwitchHeaterStatus = "Off";
+                status.SwitchHeaterStatus = this.SwitchHeaterString(this.GetSwitchHeaterOn());
             end
         end
 
@@ -443,12 +528,32 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %          supply)
 
             if this.SimulationMode
-                isOn = true;
+                isOn = this.SimulatedSwitchHeaterOn;
                 return;
             end
 
             statusStr = this.GetPSUString(this.AxisAddress, "SIG:SWHT");
             isOn = strcmpi(statusStr, "ON");
+        end
+
+        function times = GetSwitchTimes_s(this)
+            %Read how long the switch takes to open and to close, in s (SWONT and SWOFT).
+            %The magnet must not be ramped during these times after the
+            %heater is turned on or off. The supply gives them in ms. If a
+            %time cannot be read, a warning is logged and SwitchTimeFallback_s
+            %is used
+            %
+            %Outputs:
+            %   times - struct with fields On (heater on, switch opening) and
+            %           Off (heater off, switch closing), in s
+
+            if this.SimulationMode
+                times = struct("On", 1, "Off", 1);
+                return;
+            end
+
+            times.On = this.ReadSwitchTime("SWONT");
+            times.Off = this.ReadSwitchTime("SWOFT");
         end
 
         function temperature_K = GetTemperature(this)
@@ -485,17 +590,26 @@ classdef MercuryIPS < Palladium.Core.Instrument
         end
 
         function [dataRow] = Measure(this)
-            %Read the field and current, then the helium level, nitrogen level and temperature if they are switched on.
+            %Read the magnet field (if switched on), the field from the leads' current and the output current, then the other optional readings that are switched on, in the same order as GetHeaders.
             %
             %Outputs:
-            %   dataRow - [field in T, current in A], with the helium level (%),
-            %             nitrogen level (%) and temperature (K) after them if
-            %             LogHeliumLevel, LogNitrogenLevel and LogTemperature are on
+            %   dataRow - [magnet field in T (if LogPersistentField), field from
+            %             the leads in T, current in A], then the persistent
+            %             current (A), helium level (%), nitrogen level (%) and
+            %             temperature (K) if LogPersistentCurrent, LogHeliumLevel,
+            %             LogNitrogenLevel and LogTemperature are on
 
-            field = this.GetField();
-            current = this.GetCurrent();
+            dataRow = zeros(1, 0);
 
-            dataRow = [field, current];
+            if this.LogPersistentField
+                dataRow(end+1) = this.GetPersistentField();
+            end
+
+            dataRow(end+1:end+2) = [this.GetField(), this.GetCurrent()];
+
+            if this.LogPersistentCurrent
+                dataRow(end+1) = this.GetPersistentCurrent();
+            end
 
             if this.LogHeliumLevel
                 dataRow(end+1) = this.GetHeliumLevel();
@@ -506,6 +620,8 @@ classdef MercuryIPS < Palladium.Core.Instrument
             if this.LogTemperature
                 dataRow(end+1) = this.GetTemperature();
             end
+
+            this.LogLevelsIfDue();
         end
 
         function resultString = ReadValue(this, command, readPrefix)
@@ -530,7 +646,12 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 return;
             end
 
-            resultString = string(this.QueryString(string(readPrefix) + string(command)));
+            %Check the reply is for this command - not left over from an earlier one (see QueryEcho)
+            stem = "";
+            if string(readPrefix) == "READ:"
+                stem = string(command);
+            end
+            resultString = string(this.QueryEcho(string(readPrefix) + string(command), stem));
         end
 
         function SetCurrentRampRate_AminMin(this, currentRampRate_Amin)
@@ -626,10 +747,18 @@ classdef MercuryIPS < Palladium.Core.Instrument
 
         function SetState_RampToSetPoint(this)
             %Start ramping the output to the target field or current (ACTN RTOS).
+            %If the supply is Clamped, puts it into Hold first, since RTOS is
+            %not recognised while clamped. With a persistent switch, note that
+            %while the heater is off this ramps the supply's leads, not the magnet
 
             if this.SimulationMode
                 disp("Magnet ramping to set point");
                 return;
+            end
+
+            if upper(this.GetPSUString(this.AxisAddress, "ACTN")) == "CLMP"
+                this.SetState_Hold();
+                pause(0.1);
             end
 
             this.SetPSUString(this.AxisAddress, "ACTN", "RTOS");
@@ -646,10 +775,30 @@ classdef MercuryIPS < Palladium.Core.Instrument
             this.SetPSUString(this.AxisAddress, "ACTN", "RTOZ");
         end
 
+        function SetSwitchHeater(this, turnOn)
+            %Turn the persistent switch heater on or off (SIG:SWHT), with the instrument's current-match check.
+            %Used by the Magnet Control's heater buttons
+            %
+            %Inputs:
+            %   turnOn - true for on (switch open), false for off (switch closed)
+
+            arguments
+                this
+                turnOn (1,1) logical;
+            end
+
+            if turnOn
+                this.SetSwitchHeaterOn();
+            else
+                this.SetSwitchHeaterOff();
+            end
+        end
+
         function SetSwitchHeaterOff(this)
             %Turn the persistent switch heater off (SIG:SWHT OFF), closing the switch.
 
             if this.SimulationMode
+                this.SimulatedSwitchHeaterOn = false;
                 disp("Switch heater turned OFF (simulated)");
                 return;
             end
@@ -663,6 +812,7 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %current before turning it on
 
             if this.SimulationMode
+                this.SimulatedSwitchHeaterOn = true;
                 disp("Switch heater turned ON (simulated)");
                 return;
             end
@@ -676,6 +826,7 @@ classdef MercuryIPS < Palladium.Core.Instrument
             %opening the switch with them mismatched can quench the magnet
 
             if this.SimulationMode
+                this.SimulatedSwitchHeaterOn = true;
                 disp("Switch heater force-turned ON (simulated)");
                 return;
             end
@@ -750,13 +901,25 @@ classdef MercuryIPS < Palladium.Core.Instrument
                 return;
             end
 
-            resultString = char(this.QueryString("SET:" + string(command)));
+            stem = regexprep(string(command), ":[^:]*$", "");  %The noun, without the value
+            resultString = char(this.QueryEcho("SET:" + string(command), stem));
         end
 
         function SweepComplete(this)
             %Put the supply into Hold once a Sweep Control sweep has finished.
 
             this.SetState_Hold();
+        end
+
+    end
+
+    %% Methods (Protected)
+    methods (Access = protected)
+
+        function OnConnected(this)
+            %Reset the level logging, so the levels are written to the log file on the first reading after connecting (see LogLevelsToLogFile).
+            this.LastLevelLog = NaT;
+            this.LevelLogWarned = false;
         end
 
     end
@@ -857,6 +1020,68 @@ classdef MercuryIPS < Palladium.Core.Instrument
             end
         end
 
+        function tf = IsQuenched(this)
+            %True if the supply's alarm flags include a bit of QuenchAlarmMask. Always false while the mask is 0 (not set up), or if the flags cannot be read
+            tf = false;
+            if this.QuenchAlarmMask == 0 || this.SimulationMode
+                return;
+            end
+
+            try
+                tf = bitand(this.GetAlarmFlags(), this.QuenchAlarmMask) ~= 0;
+            catch
+                tf = false;
+            end
+        end
+
+        function tf = IsRateLimited(this, sweepStatus, requestedRate_Tmin)
+            %True if the field is ramping slower than the rate asked for - the supply's rate limit tables are cutting it, as the front panel's Rate Limit indicator shows.
+            %Needs the actual rate (SIG:RFLD), which only an axis group has: false if it cannot be read
+            tf = false;
+            if this.SimulationMode || ~contains(string(sweepStatus), "Ramping")
+                return;
+            end
+
+            try
+                actualRate_Tmin = this.GetActualFieldRampRate();
+                tf = abs(actualRate_Tmin) < 0.95 * abs(requestedRate_Tmin);
+            catch
+                tf = false;
+            end
+        end
+
+        function LogLevelsIfDue(this)
+            %Write the helium and nitrogen levels to the log file if it is the first reading since connecting, or 10 minutes since the last time (LogLevelsToLogFile).
+            %Does nothing in SimulationMode. A level that cannot be read is
+            %shown as "unavailable", with a warning the first time, and the
+            %measurements carry on
+
+            if ~this.LogLevelsToLogFile || this.SimulationMode
+                return;
+            end
+            if ~isnat(this.LastLevelLog) && datetime("now") - this.LastLevelLog < minutes(10)
+                return;
+            end
+            this.LastLevelLog = datetime("now");        %Before reading, so a failure is not retried every tick
+
+            helium = this.LevelForLog(@this.GetHeliumLevel);
+            nitrogen = this.LevelForLog(@this.GetNitrogenLevel);
+            Palladium.Logging.Logger.Log("Info", this.Name + ": helium level " + helium + ", nitrogen level " + nitrogen);
+        end
+
+        function text = LevelForLog(this, readFcn)
+            %A level read by readFcn as text for the log, e.g. "63.2 %" - or "unavailable" if it cannot be read, warning the first time.
+            try
+                text = sprintf("%.1f %%", readFcn());
+            catch err
+                text = "unavailable";
+                if ~this.LevelLogWarned
+                    this.LevelLogWarned = true;
+                    Palladium.Logging.Logger.Log("Warning", this.Name + ": could not read a level for the log file (" + string(err.message) + "). Check LevelMeterUID, or turn LogLevelsToLogFile off if there is no level meter board.");
+                end
+            end
+        end
+
         function value = ParseSignalResponse(this, responseString)
             %Parse a STAT:...:<value> reply into a double.
             %Handles a plain number, as echoed by a SET (e.g.
@@ -888,7 +1113,12 @@ classdef MercuryIPS < Palladium.Core.Instrument
             end
 
             %Case 3 - number and unit concatenated into a single token
-            value = this.ParseSIPrefixedValue(lastToken);
+            try
+                value = this.ParseSIPrefixedValue(lastToken);
+            catch
+                %Say which reply it was (it names the value that was read) - the bare token alone does not show where it came from
+                error("MercuryIPS:SIValueParseFailed", "%s", "Could not read a number from the supply's reply: " + string(responseString));
+            end
         end
 
         function value = ParseSIPrefixedValue(this, valueString)
@@ -924,6 +1154,19 @@ classdef MercuryIPS < Palladium.Core.Instrument
             tokens = this.StripAndCheckStatusToken(strsplit(char(responseString), ":"), responseString);
 
             strVal = string(tokens{end});
+        end
+
+        function time_s = ReadSwitchTime(this, noun)
+            %Read SWONT or SWOFT (ms), in s - SwitchTimeFallback_s, with a warning, if it cannot be read.
+            try
+                reply = this.GetPSUString(this.AxisAddress, noun);
+                number = regexp(char(reply), '[-+]?\d+\.?\d*', 'match', 'once');
+                time_s = str2double(number) / 1000;
+                assert(~isnan(time_s) && time_s >= 0, "MercuryIPS:SwitchTimeNotRead", "Could not read a number from the reply %s", reply);
+            catch err
+                time_s = this.SwitchTimeFallback_s;
+                Palladium.Logging.Logger.Log("Warning", this.Name + ": could not read the switch time " + string(noun) + " (" + string(err.message) + ") - waiting " + string(time_s) + " s instead.");
+            end
         end
 
         function confirmedStr = SetPSUString(this, uid, noun, valueStr)
@@ -1009,6 +1252,16 @@ classdef MercuryIPS < Palladium.Core.Instrument
                     error("MercuryIPS:FunctionNotApplicable", "%s", "MercuryiPS - function does not apply to this device (N/A), e.g. a group-only command sent to a board: " + string(originalResponse));
                 case "DENIED"
                     error("MercuryIPS:PermissionDenied", "%s", "MercuryiPS denied permission to change this parameter (DENIED): " + string(originalResponse));
+            end
+        end
+
+        function str = SwitchHeaterString(~, isOn)
+            %"On" or "Off", for the SwitchHeaterStatus of GetStatus.
+
+            if isOn
+                str = "On";
+            else
+                str = "Off";
             end
         end
 
