@@ -814,6 +814,20 @@ classdef Keithley2450 < Palladium.Core.Instrument
             this.MeasMode = this.GetMeasurementMode();
         end
 
+        function RememberActiveBuffer(this)
+            %Keep a note, on the instrument, of which reading buffer the front panel is using, to put back with RestoreActiveBuffer.
+            %A reset sets the front panel's active buffer back to defbuffer1 (and a
+            %control that reads into its own buffer leaves the display on that
+            %one), so a control that resets the instrument calls this first.
+            %The buffer is kept as a variable in the instrument's own script
+            %environment. TSP only - does nothing in SCPI or simulation mode
+
+            if this.SimulationMode; return; end
+            if this.Language ~= this.LanguageType("TSP"); return; end
+
+            this.WriteCommand("palladiumPreviousActiveBuffer = display.activebuffer");
+        end
+
         function Reset(this)
             %Clear the interface, then reset all instrument settings to their defaults.
             %Clearing first means no stale replies or queued commands survive the
@@ -827,6 +841,18 @@ classdef Keithley2450 < Palladium.Core.Instrument
                 otherwise
                     error("Keithley2450:UnsupportedLanguage", "%s", "Unsupported language type " + string(this.Language));
             end
+        end
+
+        function RestoreActiveBuffer(this)
+            %Make the front panel use the reading buffer that RememberActiveBuffer noted.
+            %Does nothing if none was noted, and cannot cause an error if the
+            %buffer no longer exists. TSP only - does nothing in SCPI or
+            %simulation mode
+
+            if this.SimulationMode; return; end
+            if this.Language ~= this.LanguageType("TSP"); return; end
+
+            this.WriteCommand("if palladiumPreviousActiveBuffer ~= nil then pcall(function() display.activebuffer = palladiumPreviousActiveBuffer end) end");
         end
 
         function SendAbortCommand(this)

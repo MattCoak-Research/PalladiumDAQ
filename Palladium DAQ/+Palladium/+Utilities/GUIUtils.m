@@ -14,6 +14,216 @@ classdef GUIUtils
     %% Methods (Static, Public)
     methods (Static, Access = public)
 
+        function ApplyWindowLayout(fig, layout)
+            %Put a window where a saved layout (from GetWindowLayout) says: its position and size, kept fully on a screen, then maximised if it was.
+            %A position that is not on any screen now (e.g. saved with a
+            %second monitor that is not connected) is moved onto the primary
+            %screen. A layout that can't be read is ignored with a warning
+            %
+            %Inputs:
+            %   fig    - the window (uifigure)
+            %   layout - struct with Position ([x y width height], outer, in pixels) and State ("normal" or "maximized")
+
+            if ~isstruct(layout) || ~isfield(layout, "Position") || numel(layout.Position) ~= 4 || ~all(isfinite(double(layout.Position)))
+                Palladium.Logging.Logger.Log("Warning", "A saved window position could not be read - leaving the window where it is");
+                return;
+            end
+
+            position = reshape(double(layout.Position), 1, 4);
+            fig.OuterPosition = Palladium.Utilities.GUIUtils.ClampRectangleToMonitors(position, Palladium.Utilities.GUIUtils.WindowMonitors());
+
+            if isfield(layout, "State") && string(layout.State) == "maximized"
+                drawnow;
+                fig.WindowState = "maximized";
+            end
+        end
+
+        function rect = ClampRectangleToMonitors(rect, monitors, bottomMargin, topMargin, sideMargin)
+            %Move (and if need be shrink) a window rectangle so that it is fully on one monitor.
+            %The monitor is the one the rectangle overlaps most, or the
+            %first (the primary one) if it overlaps none. Fixes a window
+            %with its top off the screen, or on a monitor that has gone.
+            %Strips round the edge of the monitor are kept clear: at the
+            %bottom for the taskbar, which MATLAB cannot measure, and at
+            %the top and sides for the window's title bar and borders,
+            %which a window's position leaves out
+            %
+            %Inputs:
+            %   rect         - [x y width height], in the pixel coordinates of get(groot, "MonitorPositions") (y is the bottom edge)
+            %   monitors     - one row per monitor, [x y width height], e.g. get(groot, "MonitorPositions")
+            %   bottomMargin - height of the strip to keep clear at the bottom of the monitor. Default 56
+            %   topMargin    - height of the strip to keep clear at the top (the title bar). Default 40
+            %   sideMargin   - width of the strips to keep clear at each side (the borders). Default 10
+            %
+            %Outputs:
+            %   rect - the clamped rectangle, [x y width height]
+
+            arguments
+                rect (1,4) double;
+                monitors (:,4) double;
+                bottomMargin (1,1) double {mustBeNonnegative} = 56;
+                topMargin (1,1) double {mustBeNonnegative} = 40;
+                sideMargin (1,1) double {mustBeNonnegative} = 10;
+            end
+
+            if isempty(monitors)
+                return;
+            end
+
+            %The monitor with the largest overlap
+            overlap = zeros(size(monitors, 1), 1);
+            for k = 1 : size(monitors, 1)
+                m = monitors(k, :);
+                overlapWidth = min(rect(1) + rect(3), m(1) + m(3)) - max(rect(1), m(1));
+                overlapHeight = min(rect(2) + rect(4), m(2) + m(4)) - max(rect(2), m(2));
+                overlap(k) = max(overlapWidth, 0) * max(overlapHeight, 0);
+            end
+            [best, index] = max(overlap);
+            if best <= 0
+                index = 1;
+            end
+            m = monitors(index, :);
+
+            %The monitor's usable area
+            bottom = min(bottomMargin, m(4) / 4);
+            top = min(topMargin, m(4) / 4);
+            side = min(sideMargin, m(3) / 4);
+            area = [m(1) + side, m(2) + bottom, m(3) - 2*side, m(4) - bottom - top];
+
+            rect(3) = min(rect(3), area(3));
+            rect(4) = min(rect(4), area(4));
+            rect(1) = min(max(rect(1), area(1)), area(1) + area(3) - rect(3));
+            rect(2) = min(max(rect(2), area(2)), area(2) + area(4) - rect(4));
+        end
+
+        function ClampToScreen(fig)
+            %Move a window so it is fully on a screen, if it is partly off one - e.g. its top and title bar off the top of the screen.
+            %Does nothing for a maximised or minimised window. Uses the
+            %window's outer position, which includes the title bar
+            %
+            %Inputs:
+            %   fig - the window (uifigure)
+
+            if string(fig.WindowState) ~= "normal"
+                return;
+            end
+
+            current = fig.OuterPosition;
+            clamped = Palladium.Utilities.GUIUtils.ClampRectangleToMonitors(current, Palladium.Utilities.GUIUtils.WindowMonitors());
+            if ~isequal(current, clamped)
+                fig.OuterPosition = clamped;
+            end
+        end
+
+        function scales = DisplayScales()
+            %The Windows display scaling of each screen as a factor (1.25 for 125%), in the order of get(groot, "MonitorPositions"); 1 if it can't be read.
+            %MATLAB reports the screens in real pixels, but window
+            %positions and sizes are in units scaled by this factor (a
+            %window 1200 wide on a 125% screen takes 1500 real pixels).
+            %The scales come from Windows, which takes about 6 seconds to
+            %ask, so StartDisplayScaleQuery asks in the background when
+            %Palladium starts, and the answer is kept for each arrangement
+            %of screens. If the answer isn't there yet this waits up to 15
+            %seconds for it
+
+            monitors = get(groot, "MonitorPositions");
+            scales = ones(size(monitors, 1), 1);
+            if ~ispc
+                return;
+            end
+
+            try
+                key = mat2str(monitors);
+                if ispref("PalladiumDAQ", "DisplayScales")
+                    saved = getpref("PalladiumDAQ", "DisplayScales");
+                    if isstruct(saved) && isfield(saved, "Key") && isequal(saved.Key, key) && numel(saved.Scales) == numel(scales)
+                        scales = saved.Scales(:);
+                        return;
+                    end
+                end
+
+                Palladium.Utilities.GUIUtils.StartDisplayScaleQuery();
+                outFile = Palladium.Utilities.GUIUtils.DisplayScaleQueryFile();
+                found = [];
+                for k = 1 : 30
+                    found = Palladium.Utilities.GUIUtils.ReadDisplayScaleQuery(outFile, monitors);
+                    if ~isempty(found)
+                        break;
+                    end
+                    pause(0.5);
+                end
+                if ~isempty(found)
+                    scales = found(:);
+                    setpref("PalladiumDAQ", "DisplayScales", struct("Key", key, "Scales", scales));
+                end
+            catch
+                %Not readable - assume no scaling
+            end
+        end
+
+        function StartDisplayScaleQuery()
+            %Ask Windows for each screen's display scaling in the background, once a session - for DisplayScales to use.
+            %Does nothing if the scales are already known for the screens
+            %as arranged, or off Windows
+
+            persistent started;
+            if ~ispc || ~isempty(started)
+                return;
+            end
+            started = true;
+
+            try
+                monitors = get(groot, "MonitorPositions");
+                if ispref("PalladiumDAQ", "DisplayScales")
+                    saved = getpref("PalladiumDAQ", "DisplayScales");
+                    if isstruct(saved) && isfield(saved, "Key") && isequal(saved.Key, mat2str(monitors))
+                        return;
+                    end
+                end
+
+                outFile = Palladium.Utilities.GUIUtils.DisplayScaleQueryFile();
+                if isfile(outFile)
+                    delete(outFile);
+                end
+                scriptFile = fullfile(tempdir, "PalladiumDisplayScaleQuery.ps1");
+                writelines(Palladium.Utilities.GUIUtils.DisplayScaleScript(), scriptFile);
+                system(sprintf('start "" /b powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "%s" -OutFile "%s"', scriptFile, outFile));
+            catch
+                %Can't ask - DisplayScales assumes no scaling
+            end
+        end
+
+        function layout = GetWindowLayout(fig)
+            %A window's position, size and state, to save and restore with ApplyWindowLayout.
+            %A minimised window is saved as a normal one
+            %
+            %Inputs:
+            %   fig - the window (uifigure)
+            %
+            %Outputs:
+            %   layout - struct with Position ([x y width height], outer, in pixels) and State ("normal" or "maximized")
+
+            state = "normal";
+            if string(fig.WindowState) == "maximized"
+                state = "maximized";
+            end
+            layout = struct("Position", fig.OuterPosition, "State", state);
+        end
+
+        function monitors = WindowMonitors()
+            %The screens as window positions see them: MonitorPositions, with each screen's size reduced by its display scaling.
+            %Window positions and sizes are in scaled units (see
+            %DisplayScales), MonitorPositions in real pixels, so a window
+            %could not be compared with them directly
+            %
+            %Outputs:
+            %   monitors - one row per screen, [x y width height], the main screen first
+
+            monitors = get(groot, "MonitorPositions");
+            scales = Palladium.Utilities.GUIUtils.DisplayScales();
+            monitors(:, 3:4) = monitors(:, 3:4) ./ scales;
+        end
+
         function available = IsSmithPlotAvailable()
             %True if RF Toolbox, which has the Smith chart plot (smithplot), is installed and licensed.
             %Palladium runs without it - only the Smith chart option needs it
@@ -405,6 +615,8 @@ classdef GUIUtils
             %* `[text](https://address)` becomes a link showing the text
             %* other http(s) web addresses become links
             %* line breaks are kept
+            %* MATLAB's own link markup in error messages (`<a href="...">text</a>`,
+            %  including `matlab:` command links) is kept as a working link
             %
             %Backslashes are left alone, so Windows paths show correctly.
             %
@@ -415,11 +627,20 @@ classdef GUIUtils
             %   html - the message as HTML (string)
 
             html = string(msg);
+            %Set MATLAB's own links aside while the rest is escaped, then put them back
+            [linkTokens, linkParts] = regexp(html, "<a\s+href\s*=\s*""([^""]*)""\s*>(.*?)</a>", "match", "tokens", "ignorecase");
+            for i = 1 : numel(linkTokens)
+                html = replace(html, linkTokens{i}, char(1) + string(i) + char(2));
+            end
             html = replace(html, ["&", "<", ">"], ["&amp;", "&lt;", "&gt;"]);
             html = regexprep(html, "`([^`]+)`", "<code>$1</code>");
             html = regexprep(html, "\[([^\]]+)\]\((https?://[^)\s]+)\)", "<a href=""$2"">$1</a>");
             html = regexprep(html, "(?<!"")(https?://[^\s<]*[^\s<.,;:)])", "<a href=""$1"">$1</a>");
             html = replace(html, [sprintf("\r\n"), newline], "<br>");
+            for i = 1 : numel(linkTokens)
+                linkText = replace(string(linkParts{i}{2}), ["&", "<", ">"], ["&amp;", "&lt;", "&gt;"]);
+                html = replace(html, char(1) + string(i) + char(2), "<a href=""" + string(linkParts{i}{1}) + """>" + linkText + "</a>");
+            end
         end
 
         function latex = GreekToLaTeX(text)
@@ -466,7 +687,70 @@ classdef GUIUtils
     end
 
     %% Methods (Static, Private)
-    methods (Static, Access = private)
+    methods (Static, Access = {?Palladium.Utilities.GUIUtils, ?matlab.unittest.TestCase})    %Permission is Private, but also allow unit tests to see it
+
+        function outFile = DisplayScaleQueryFile()
+            %Where the background query for the display scales writes its answer.
+
+            outFile = fullfile(tempdir, "PalladiumDisplayScales.txt");
+        end
+
+        function script = DisplayScaleScript()
+            %PowerShell that writes each screen's left, top, width, height and DPI, one screen to a line, to the file it is given.
+            %Written to the file last as a whole and by a move, so a
+            %half-written answer is never read
+
+            script = [ ...
+                "param([string]$OutFile)"
+                "Add-Type -TypeDefinition @'"
+                "using System; using System.Runtime.InteropServices; using System.Text;"
+                "public static class MonDpi {"
+                "    delegate bool EnumProc(IntPtr h, IntPtr hdc, ref RECT r, IntPtr d);"
+                "    [StructLayout(LayoutKind.Sequential)] struct RECT { public int l, t, r, b; }"
+                "    [DllImport(""user32.dll"")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, EnumProc cb, IntPtr d);"
+                "    [DllImport(""shcore.dll"")] static extern int GetDpiForMonitor(IntPtr h, int type, out uint x, out uint y);"
+                "    [DllImport(""shcore.dll"")] static extern int SetProcessDpiAwareness(int v);"
+                "    public static string Run() {"
+                "        SetProcessDpiAwareness(2);"
+                "        StringBuilder sb = new StringBuilder();"
+                "        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr h, IntPtr hdc, ref RECT r, IntPtr d) {"
+                "            uint x, y; GetDpiForMonitor(h, 0, out x, out y);"
+                "            sb.AppendLine(r.l + "","" + r.t + "","" + (r.r - r.l) + "","" + (r.b - r.t) + "","" + x);"
+                "            return true; }, IntPtr.Zero);"
+                "        return sb.ToString();"
+                "    }"
+                "}"
+                "'@"
+                "$tmp = $OutFile + '.tmp'"
+                "[MonDpi]::Run() | Set-Content -Path $tmp -Encoding ascii"
+                "Move-Item -Path $tmp -Destination $OutFile -Force"
+                ];
+        end
+
+        function scales = ReadDisplayScaleQuery(outFile, monitors)
+            %The display scales (in the order of monitors) from the background query's answer, or [] if it isn't there or doesn't fit the screens.
+            %The query lists the screens in its own order, so both lists
+            %are put in order of position from the left, and matched by size
+
+            scales = [];
+            if ~isfile(outFile)
+                return;
+            end
+            values = sscanf(char(join(string(readlines(outFile)), " ")), "%f,%f,%f,%f,%f", [5 Inf])';
+            if size(values, 1) ~= size(monitors, 1)
+                return;
+            end
+            [~, queryOrder] = sortrows(values(:, [1 2]));
+            [~, matlabOrder] = sortrows(monitors(:, [1 2]));
+            queried = values(queryOrder, :);
+            ordered = monitors(matlabOrder, :);
+            if ~isequal(queried(:, 3:4), ordered(:, 3:4))
+                return;
+            end
+            scales = zeros(size(monitors, 1), 1);
+            scales(matlabOrder) = queried(:, 5) / 96;
+            scales(~isfinite(scales) | scales < 1) = 1;
+        end
 
         function latex = ConvertToLaTeX(text, escapeSpecials)
             %Convert text for the LaTeX interpreter, one character at a time - shared by GreekToLaTeX and EscapeLaTeX.

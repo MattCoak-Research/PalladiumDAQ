@@ -34,6 +34,41 @@ classdef test_BigNumberDisplay < matlab.unittest.TestCase
             testCase.verifyEqual(testCase.Display.DisplayedValue, "123457");
         end
 
+        function BindToHeadersFindsTheColumnByNameTest(testCase)
+            %The display follows its column's header, not its number, if the columns change
+            display = Palladium.Components.BigNumberDisplay("Sample Temperature (K)", "", 1, Visible="off");
+            testCase.addTeardown(@() delete(display));
+            testCase.verifyTrue(display.BindToHeaders(["Time (s)", "Pressure (bar)", "Sample Temperature (K)"], ["s", "bar", "K"]));
+            testCase.verifyEqual(display.ColumnIndex, 3);
+            testCase.verifyEqual(display.Units, "K", "Takes the column's units when it has none");
+
+            display.UpdateValue([0 1 4.5]);
+            testCase.verifyEqual(display.DisplayedValue, "4.50000");
+
+            %The column moves
+            testCase.verifyTrue(display.BindToHeaders(["Sample Temperature (K)", "Time (s)"]));
+            testCase.verifyEqual(display.ColumnIndex, 1);
+        end
+
+        function UnboundDisplayShowsNothingUntilItsColumnIsFoundTest(testCase)
+            display = Palladium.Components.BigNumberDisplay("Gone (K)", "K", 1, Visible="off");
+            testCase.addTeardown(@() delete(display));
+            display.UpdateValue([7 8]);
+            testCase.verifyEqual(display.DisplayedValue, "7.00000");
+
+            display.Unbind();
+            testCase.verifyFalse(display.IsBound);
+            testCase.verifyEqual(display.DisplayedValue, "-");
+            display.UpdateValue([7 8]);
+            testCase.verifyEqual(display.DisplayedValue, "-", "Not bound: no value shown");
+
+            testCase.verifyFalse(display.BindToHeaders(["A", "B"]), "No such column");
+            testCase.verifyFalse(display.IsBound);
+            testCase.verifyTrue(display.BindToHeaders(["A", "Gone (K)"]));
+            display.UpdateValue([7 8]);
+            testCase.verifyEqual(display.DisplayedValue, "8.00000");
+        end
+
         function EngineeringNotationTest(testCase)
             %Where %g would use e-notation: a power of ten that is a
             %multiple of 3, as a TeX superscript, keeping 6 significant figures

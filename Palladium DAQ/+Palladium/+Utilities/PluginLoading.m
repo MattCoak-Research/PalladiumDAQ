@@ -89,6 +89,27 @@ classdef PluginLoading
                             % Conversion rules
                             if ischar(propVal) || isstring(propVal)
                                 s = char(propVal);
+
+                                %A setting that holds a categorical (e.g. a
+                                %Lakeshore's Ch_A_Reading) is saved as its
+                                %text: convert it back using the categories
+                                %the driver gave it
+                                existing = [];
+                                try
+                                    existing = instr.(propName);
+                                catch
+                                    %Not readable - treated as any other setting
+                                end
+                                if iscategorical(existing)
+                                    value = categorical(string(s), categories(existing));
+                                    if isundefined(value)
+                                        Palladium.Logging.Logger.Log("Warning", "Preset: '" + string(s) + "' is not a valid value for " + string(propName) + " of " + string(instr.Name) + " (it can be: " + strjoin(string(categories(existing)), ", ") + ") - leaving it as it was");
+                                    else
+                                        instr.(propName) = value;
+                                    end
+                                    continue;
+                                end
+
                                 % Try enum lookup: Palladium.Enums.<PropName>.<Value>
                                 try
                                     % Example: Connection_Type => ConnectionType enum class
@@ -197,8 +218,32 @@ classdef PluginLoading
                     %Add the window
                     listOfPlotters = gui.AddNewPlottingWindow(r, c);
 
+                    %Put it where it was saved (the newest window), if the
+                    %preset says - presets from before this have no layout
+                    if isfield(winSpec, 'Layout')
+                        [~, openWindows] = gui.GetPlottingWindowsAndTabs();
+                        try
+                            Palladium.Utilities.GUIUtils.ApplyWindowLayout(openWindows{end}, winSpec.Layout);
+                        catch ex
+                            Palladium.Logging.Logger.Log("Warning", "Preset: could not position a plotting window: " + string(ex.message));
+                        end
+                    end
+
                     %Apply plot settings
                     applyPlotSettings(listOfPlotters, winSpec, r, c);
+                end
+            end
+
+            % Big Number Displays (optional) - opened where they were saved,
+            % finding their columns once measurements start
+            if isfield(data, 'BigNumberDisplays') && ~isempty(gui)
+                for ii = 1:numel(data.BigNumberDisplays)
+                    if iscell(data.BigNumberDisplays)
+                        displaySpec = data.BigNumberDisplays{ii};
+                    else
+                        displaySpec = data.BigNumberDisplays(ii);
+                    end
+                    controller.OpenBigNumberDisplayFromPreset(displaySpec);
                 end
             end
 
@@ -564,7 +609,10 @@ classdef PluginLoading
             %instrument's GUI-editable (public SetObservable) settings are
             %saved, and the Instrument Controls added by hand - not those
             %its driver adds by default. Plotting tabs and windows, with
-            %their default axes, are saved if there is a GUI
+            %their default axes, are saved if there is a GUI, with each
+            %plotting window's position, size and state. Open Big Number
+            %Displays are saved with their column's header, number format
+            %and window position (but not the value they show)
             %
             %Inputs:
             %   controller      - the Palladium.Core.Controller, for the update time
@@ -660,8 +708,11 @@ classdef PluginLoading
 
                     instOut{ii} = instSpec;
                 end
-                % convert cell->struct array for JSON encoding
-                preset.Instruments = vertcat(instOut{:});
+                %Keep as a cell array of structs for JSON encoding (it becomes
+                %a list of objects): the entries don't all have the same
+                %fields (Properties, Controls are only there if the
+                %instrument has any), so they can't be joined into a struct array
+                preset.Instruments = instOut;
             end
 
             %% Plotting Tabs and Windows
@@ -686,6 +737,7 @@ classdef PluginLoading
                     for i = 1 : length(wins)
                         if isvalid(wins{i})
                             pwinData = buildPlotSpecs(wins{i});
+                            pwinData.Layout = Palladium.Utilities.GUIUtils.GetWindowLayout(wins{i});
 
                             if isempty(preset.PlottingWindows)
                                 preset.PlottingWindows = pwinData;
@@ -699,6 +751,19 @@ classdef PluginLoading
             else
                 preset.PlottingTabs = [];
                 preset.PlottingWindows = [];
+            end
+
+            %% Big Number Displays
+            displays = controller.GetBigNumberDisplays();
+            if ~isempty(displays)
+                displaysOut = cell(1, numel(displays));
+                for k = 1 : numel(displays)
+                    display = displays(k);
+                    displaysOut{k} = struct("Header", display.ColumnHeader, "Units", display.Units, ...
+                        "SignificantFigures", display.SignificantFigures, "NumberFormat", display.NumberFormat, ...
+                        "Layout", Palladium.Utilities.GUIUtils.GetWindowLayout(display.Figure));
+                end
+                preset.BigNumberDisplays = displaysOut;
             end
 
             %% Write JSON

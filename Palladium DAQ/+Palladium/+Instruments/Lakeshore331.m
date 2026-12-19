@@ -1,7 +1,7 @@
 classdef Lakeshore331 < Palladium.Core.Instrument
     %Lakeshore331 - Instrument driver for the Lake Shore Model 331 temperature controller.
-    %Reads sensor inputs A and B (as temperature or sensor resistance) each
-    %measurement tick, plus the power going into the heater. Its heater -
+    %Reads sensor inputs A and B each measurement tick - as temperature and
+    %sensor resistance, or resistance only - plus the power going into the heater. Its heater -
     %control loop 1, up to 50 W - can be controlled from the Heater Control
     %tab: setpoint, ramp, PID values, control mode, heater range and manual
     %output, regulating on the sensor input chosen by `ControlChannel`.
@@ -32,8 +32,8 @@ classdef Lakeshore331 < Palladium.Core.Instrument
     properties(Access = public, SetObservable)
         Name = "Ls331";                                         %Instrument name, used as the prefix of its heater power column header
         Connection_Type = Palladium.Enums.ConnectionType.GPIB;  %Type of connection to use to communicate with the instrument. Debug allows testing without a physical instrument.
-        Ch_A_Reading;                                           %What to read on channel A: Temperature (K), Resistance (Ω), or Disabled to not measure it
-        Ch_B_Reading;                                           %What to read on channel B: Temperature (K), Resistance (Ω), or Disabled to not measure it
+        Ch_A_Reading;                                           %What to record on channel A: Temperature (temperature in K and resistance in Ω), Resistance (resistance in Ω only, e.g. no calibration curve held), or Disabled to record nothing
+        Ch_B_Reading;                                           %What to record on channel B: Temperature (temperature in K and resistance in Ω), Resistance (resistance in Ω only, e.g. no calibration curve held), or Disabled to record nothing
         Ch_A_Name = "Channel A Temperature (K)"                 %Data column header for channel A when reading temperature, e.g. "Sample Temp (K)"
         Ch_B_Name = "Channel B Temperature (K)"                 %Data column header for channel B when reading temperature
         HeaterResistance = 100;                                 %Resistance of the heater connected to the heater output, in Ohms - used to calculate heater power
@@ -133,24 +133,25 @@ classdef Lakeshore331 < Palladium.Core.Instrument
 
         function [Headers, Units] = GetHeaders(this)
             %Data column headers and units for the values returned by Measure.
-            %One per enabled channel, then the heater power
+            %For each channel: its temperature and resistance if Temperature,
+            %its resistance only if Resistance, nothing if Disabled. Then the
+            %heater power
             %
             %Outputs:
-            %   Headers - e.g. ["Channel A Temperature (K)", "Ls331 Heater Power (W)"].
+            %   Headers - e.g. ["Channel A Temperature (K)", "Ch A Resistance (Ω)", "Ls331 Heater Power (W)"].
             %             Temperature columns use Ch_A_Name / Ch_B_Name
-            %   Units   - matching units, e.g. ["K", "W"]
+            %   Units   - matching units, e.g. ["K", "Ω", "W"]
 
             Headers = [];
             Units = [];
 
-            %Add a column for each channel that isn't Disabled
             switch(this.Ch_A_Reading)
-                case(this.MeasType("Temperature"));     Headers = [Headers string(this.Ch_A_Name)];          Units = [Units "K"];
-                case(this.MeasType("Resistance"));      Headers = [Headers "Ch A Resistance (Ω)"];           Units = [Units "Ω"];
+                case(this.MeasType("Temperature"));     Headers = [Headers string(this.Ch_A_Name) "Ch A Resistance (Ω)"];     Units = [Units "K" "Ω"];
+                case(this.MeasType("Resistance"));      Headers = [Headers "Ch A Resistance (Ω)"];                             Units = [Units "Ω"];
             end
             switch(this.Ch_B_Reading)
-                case(this.MeasType("Temperature"));     Headers = [Headers string(this.Ch_B_Name)];          Units = [Units "K"];
-                case(this.MeasType("Resistance"));      Headers = [Headers "Ch B Resistance (Ω)"];           Units = [Units "Ω"];
+                case(this.MeasType("Temperature"));     Headers = [Headers string(this.Ch_B_Name) "Ch B Resistance (Ω)"];     Units = [Units "K" "Ω"];
+                case(this.MeasType("Resistance"));      Headers = [Headers "Ch B Resistance (Ω)"];                             Units = [Units "Ω"];
             end
 
             %The heater power is always recorded
@@ -321,15 +322,17 @@ classdef Lakeshore331 < Palladium.Core.Instrument
             %In the same order as GetHeaders
             %
             %Outputs:
-            %   dataRow - the readings, in K or Ohms, then the heater power in W
+            %   dataRow - for each channel, the temperature in K and the
+            %             resistance in Ohms (Temperature) or just the
+            %             resistance (Resistance), then the heater power in W
 
             dataRow = [];
             switch(this.Ch_A_Reading)
-                case(this.MeasType("Temperature"));     dataRow = [dataRow this.GetTemperature(this.Channel("A"))];
+                case(this.MeasType("Temperature"));     dataRow = [dataRow this.GetTemperature(this.Channel("A")) this.GetResistance(this.Channel("A"))];
                 case(this.MeasType("Resistance"));      dataRow = [dataRow this.GetResistance(this.Channel("A"))];
             end
             switch(this.Ch_B_Reading)
-                case(this.MeasType("Temperature"));     dataRow = [dataRow this.GetTemperature(this.Channel("B"))];
+                case(this.MeasType("Temperature"));     dataRow = [dataRow this.GetTemperature(this.Channel("B")) this.GetResistance(this.Channel("B"))];
                 case(this.MeasType("Resistance"));      dataRow = [dataRow this.GetResistance(this.Channel("B"))];
             end
 

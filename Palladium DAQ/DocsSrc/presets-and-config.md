@@ -61,7 +61,17 @@ An `Example.json` is put in your `Presets` folder to start from.
             "Row": 1,
             "Col": 1,
             "DefaultXAxis": ["Time (mins)"],
-            "DefaultYAxes": [["Sample Stage Temp (K)"]]
+            "DefaultYAxes": [["Sample Stage Temp (K)"]],
+            "Layout": { "Position": [40, 120, 1000, 700], "State": "normal" }
+        }
+    ],
+    "BigNumberDisplays": [
+        {
+            "Header": "Cryostat - Sample Stage Temp (K)",
+            "Units": "K",
+            "SignificantFigures": 6,
+            "NumberFormat": "",
+            "Layout": { "Position": [1100, 600, 520, 300], "State": "normal" }
         }
     ]
 }
@@ -78,8 +88,15 @@ An `Example.json` is put in your `Presets` folder to start from.
 | &nbsp;&nbsp;`Row`, `Col` | The grid of plots, e.g. `Row` 2 and `Col` 2 for four plots |
 | &nbsp;&nbsp;`DefaultXAxis` | The X axis of each plot, by column header, in reading order (along the first row, then the next) |
 | &nbsp;&nbsp;`DefaultYAxes` | The Y axes of each plot - for each plot, a list of up to four column headers. Use `null` or `[]` to leave a plot unset |
+| &nbsp;&nbsp;`Layout` | Plotting windows only, optional. Where the window is: `Position` is `[x, y, width, height]` in pixels, and `State` is `normal` or `maximized` |
+| `BigNumberDisplays` | Optional. Big Number Display windows to open. They open straight away, showing `-`, and find their column by header when measurements start. A display whose column isn't there keeps showing `-`, and a warning is logged. Each has: |
+| &nbsp;&nbsp;`Header` | The data column's header, e.g. `Cryostat - Sample Stage Temp (K)` |
+| &nbsp;&nbsp;`Units`, `SignificantFigures`, `NumberFormat` | Optional. How the value is shown, as chosen in the **New Display** window |
+| &nbsp;&nbsp;`Layout` | Optional. Where the window is, as for plotting windows |
 
-The axes in a preset are applied when measurements start, since that is when the column headers are known. Instrument Controls, plotting tabs and plotting windows are only created when Palladium DAQ has a GUI.
+The axes in a preset are applied when measurements start, since that is when the column headers are known. Instrument Controls, plotting tabs, plotting windows and Big Number Displays are only created when Palladium DAQ has a GUI.
+
+Saved window positions are checked when a preset is loaded: a window saved on a second monitor that isn't connected now, or partly off the screen, is moved fully onto a screen. The main Palladium DAQ window's position and size are not part of a preset - they come from Config.json - but the window is always moved fully onto a screen when it opens. The value a Big Number Display is showing isn't saved, since it's a live reading.
 
 ## Config.json
 

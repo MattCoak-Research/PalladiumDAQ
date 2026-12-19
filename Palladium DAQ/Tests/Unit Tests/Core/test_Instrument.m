@@ -93,7 +93,7 @@ classdef test_Instrument < matlab.unittest.TestCase
         function test_Constructor_DefaultConnectionSettingsTest(testCase)
             settings = testCase.Instrument.GetConnectionSettingsForTest();
 
-            testCase.verifyEqual(settings.GPIB_BoardIndex, 0);
+            testCase.verifyEqual(testCase.Instrument.GPIB_BoardIndex, 0);
             testCase.verifyEqual(settings.Port, 5025);
             testCase.verifyEqual(settings.GPIB_Terminators, ["CR/LF", "CR/LF"]);
             testCase.verifyEqual(settings.GPIB_Timeout, 10);
@@ -648,6 +648,20 @@ classdef test_Instrument < matlab.unittest.TestCase
             else
                 testCase.verifyEqual(shown, VisibleAddressProperty.Visible);
             end
+        end
+
+        function test_ShowProperty_BoardIndexShownOnlyForGPIBTest(testCase)
+            for type = enumeration('Palladium.Enums.ConnectionType')'
+                testCase.Instrument.Connection_Type = type;
+                testCase.verifyEqual(testCase.Instrument.ShowProperty("GPIB_BoardIndex"), type == Palladium.Enums.ConnectionType.GPIB, string(type));
+            end
+        end
+
+        function test_DescribeGPIBFailure_MentionsBoardIndexTest(testCase)
+            msg = Palladium.Core.Instrument.DescribeGPIBFailure("GPIB3::5::INSTR", 3, 5, "VISA says no");
+            testCase.verifySubstring(msg, "GPIB3::5::INSTR");
+            testCase.verifySubstring(msg, "VISA says no");
+            testCase.verifySubstring(msg, "3");
         end
 
         function test_ShowProperty_ShowsOtherPropertiesForAllTypesTest(testCase)

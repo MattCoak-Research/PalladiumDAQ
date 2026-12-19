@@ -115,6 +115,35 @@ classdef test_Keithley2450 < matlab.unittest.TestCase
             testCase.verifyEqual(instr.MeasMode, instr.MeasType("Voltage"));
         end
 
+        function ActiveBufferIsNotedAndPutBackTest(testCase)
+            %A reset (e.g. by the Double Gate Sweep) sets the front panel's buffer to defbuffer1: the buffer in use is kept on the instrument before, and put back after
+            instr = InstrumentTestingInstruments.RecordingKeithley2450();
+            instr.Language = instr.LanguageType("TSP");
+            connection = InstrumentTestingInstruments.FakeDeviceHandle();
+            instr.SetDeviceHandleForTest(connection);
+
+            instr.RememberActiveBuffer();
+            instr.RestoreActiveBuffer();
+
+            testCase.verifyEqual(connection.WrittenCommands(1), "palladiumPreviousActiveBuffer = display.activebuffer");
+            testCase.verifySubstring(connection.WrittenCommands(2), "display.activebuffer = palladiumPreviousActiveBuffer");
+            testCase.verifySubstring(connection.WrittenCommands(2), "pcall", "Putting it back can't raise an error on the instrument");
+            testCase.verifySubstring(connection.WrittenCommands(2), "~= nil", "Nothing happens if no buffer was noted");
+        end
+
+        function ActiveBufferIsLeftAloneInSCPITest(testCase)
+            %The sweep needs TSP; in SCPI there is no variable to hold the buffer, so nothing is sent
+            instr = InstrumentTestingInstruments.RecordingKeithley2450();
+            instr.Language = instr.LanguageType("SCPI");
+            connection = InstrumentTestingInstruments.FakeDeviceHandle();
+            instr.SetDeviceHandleForTest(connection);
+
+            instr.RememberActiveBuffer();
+            instr.RestoreActiveBuffer();
+
+            testCase.verifyEmpty(connection.WrittenCommands);
+        end
+
         function DefaultVISAAddressIsAPatternTest(testCase)
             %Not one particular instrument's address, as it was
             instr = Palladium.Instruments.Keithley2450();

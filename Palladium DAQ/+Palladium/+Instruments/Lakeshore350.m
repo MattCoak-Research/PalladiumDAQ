@@ -1,7 +1,8 @@
 classdef Lakeshore350 < Palladium.Core.Instrument
     %Lakeshore350 - Instrument driver for the Lake Shore Model 350 temperature controller.
-    %Reads all four sensor inputs, A to D, each measurement tick - both in
-    %kelvin and in sensor units (Ohms for resistive sensors) - plus the power
+    %Reads the sensor inputs, A to D, that aren't Disabled each measurement
+    %tick - in kelvin and in sensor units (Ohms for resistive sensors), or in
+    %sensor units only - plus the power
     %going into the heater. One of its two heater outputs, chosen by
     %`HeaterChannel` (output 1, up to 75 W, or output 2, up to 1 W), can be
     %controlled from the Heater Control tab: setpoint, ramp, PID values,
@@ -14,8 +15,11 @@ classdef Lakeshore350 < Palladium.Core.Instrument
     %
     %Notes:
     %
-    %* `Ch_A_Reading` to `Ch_D_Reading` are not used yet: every input is
-    %  always read as both temperature and sensor units.
+    %* `Ch_A_Reading` to `Ch_D_Reading` set what each input records:
+    %  Temperature gives its temperature (K) and sensor units columns,
+    %  Resistance only the sensor units column (for a sensor with no
+    %  calibration curve, or a resistance measurement), and Disabled
+    %  neither - the input isn't read.
     %* Analog outputs 3 and 4 are not used by this driver.
 
     %% Properties (Public)
@@ -28,10 +32,10 @@ classdef Lakeshore350 < Palladium.Core.Instrument
     properties(Access = public, SetObservable)
         Name = "Ls350";                                         %Instrument name, used as the prefix of its heater power column header
         Connection_Type = Palladium.Enums.ConnectionType.GPIB;  %Type of connection to use to communicate with the instrument. Debug allows testing without a physical instrument.
-        Ch_A_Reading;                                           %Not used yet - input A is always read as both temperature and sensor units
-        Ch_B_Reading;                                           %Not used yet - input B is always read as both temperature and sensor units
-        Ch_C_Reading;                                           %Not used yet - input C is always read as both temperature and sensor units
-        Ch_D_Reading;                                           %Not used yet - input D is always read as both temperature and sensor units
+        Ch_A_Reading;                                           %Input A: Temperature (records temperature in K and sensor units), Resistance (sensor units only, e.g. no calibration curve held), or Disabled to record nothing
+        Ch_B_Reading;                                           %Input B: Temperature (records temperature in K and sensor units), Resistance (sensor units only, e.g. no calibration curve held), or Disabled to record nothing
+        Ch_C_Reading;                                           %Input C: Temperature (records temperature in K and sensor units), Resistance (sensor units only, e.g. no calibration curve held), or Disabled to record nothing
+        Ch_D_Reading;                                           %Input D: Temperature (records temperature in K and sensor units), Resistance (sensor units only, e.g. no calibration curve held), or Disabled to record nothing
         Ch_A_Name = "Channel A Temperature (K)"                 %Data column header for the input A temperature, e.g. "Sample Temp (K)"
         Ch_B_Name = "Channel B Temperature (K)"                 %Data column header for the input B temperature
         Ch_C_Name = "Channel C Temperature (K)"                 %Data column header for the input C temperature
@@ -142,15 +146,23 @@ classdef Lakeshore350 < Palladium.Core.Instrument
 
         function [Headers, Units] = GetHeaders(this)
             %Data column headers and units for the values returned by Measure.
-            %Temperature and sensor units for each input, A to D, then the heater power
+            %For each input, A to D: temperature and sensor units if its reading
+            %is Temperature, sensor units only if Resistance, nothing if
+            %Disabled. Then the heater power
             %
             %Outputs:
-            %   Headers - Ch_A_Name, "ResChA", Ch_B_Name, "ResChB", and so on
-            %             to "ResChD", then e.g. "Ls350 Heater Power (W)"
+            %   Headers - Ch_A_Name, "Ch A Resistance (Ω)", Ch_B_Name,
+            %             "Ch B Resistance (Ω)", and so on to input D (as set by each input's reading), then
+            %             e.g. "Ls350 Heater Power (W)"
             %   Units   - matching units: "K" and "Ω" for each input, then "W"
 
-            Headers = [string(this.Ch_A_Name), "ResChA", string(this.Ch_B_Name), "ResChB", string(this.Ch_C_Name), "ResChC", string(this.Ch_D_Name), "ResChD"];
-            Units = ["K", "Ω", "K", "Ω", "K", "Ω", "K", "Ω"];
+            allHeaders = [string(this.Ch_A_Name), "Ch A Resistance (Ω)", string(this.Ch_B_Name), "Ch B Resistance (Ω)", string(this.Ch_C_Name), "Ch C Resistance (Ω)", string(this.Ch_D_Name), "Ch D Resistance (Ω)"];
+            allUnits = ["K", "Ω", "K", "Ω", "K", "Ω", "K", "Ω"];
+
+            %Leave out the columns of Disabled inputs
+            keep = this.EnabledColumns();
+            Headers = allHeaders(keep);
+            Units = allUnits(keep);
 
             %The heater power is always recorded
             Headers = [Headers, this.Name + " Heater Power (W)"];
@@ -454,16 +466,25 @@ classdef Lakeshore350 < Palladium.Core.Instrument
         end
 
         function [dataRow] = Measure(this)
-            %Read every input in kelvin and sensor units, then the heater power.
-            %In the same order as GetHeaders
+            %Read each input that isn't Disabled, then the heater power.
+            %In the same order as GetHeaders. Temperature is read only if an
+            %input is set to Temperature, sensor units only if any input is
+            %enabled
             %
             %Outputs:
-            %   dataRow - temperature (K) and sensor units for inputs A to D,
+            %   dataRow - for inputs A to D: temperature (K) and sensor units
+            %             (Temperature) or sensor units only (Resistance),
             %             then the heater power in W
 
-            [T_A, T_B, T_C, T_D] = this.GetTemperatureAllChannels();
-            [R_A, R_B, R_C, R_D] = this.GetResistanceAllChannels();
-            dataRow = [T_A, R_A, T_B, R_B, T_C, R_C, T_D, R_D];
+            keep = this.EnabledColumns();
+            allValues = nan(1, 8);
+            if any(keep([1 3 5 7]))
+                [allValues(1), allValues(3), allValues(5), allValues(7)] = this.GetTemperatureAllChannels();
+            end
+            if any(keep([2 4 6 8]))
+                [allValues(2), allValues(4), allValues(6), allValues(8)] = this.GetResistanceAllChannels();
+            end
+            dataRow = allValues(keep);
 
             dataRow = [dataRow this.GetHeaterPower(this.HeaterChannel)];
         end
@@ -591,6 +612,20 @@ classdef Lakeshore350 < Palladium.Core.Instrument
 
     %% Methods (Private)
     methods (Access = private)
+
+        function keep = EnabledColumns(this)
+            %Which of the eight sensor columns (temperature and sensor units for inputs A to D) are recorded.
+            %An input set to Temperature has both its columns, one set to
+            %Resistance only its sensor units column, and one that is Disabled neither
+            %
+            %Outputs:
+            %   keep - logical row of 8, in the order of GetHeaders: true for the columns recorded
+
+            readings = [this.Ch_A_Reading, this.Ch_B_Reading, this.Ch_C_Reading, this.Ch_D_Reading];
+            temperatureColumns = readings == this.MeasType("Temperature");
+            resistanceColumns = readings ~= this.MeasType("Disabled");
+            keep = reshape([temperatureColumns; resistanceColumns], 1, []);
+        end
 
         function channelIndex = GetChannelIndex(this, channel)
             %Input number for a channel, as used by OUTMODE

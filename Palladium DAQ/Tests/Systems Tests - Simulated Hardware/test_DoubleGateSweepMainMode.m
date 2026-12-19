@@ -176,6 +176,29 @@ classdef test_DoubleGateSweepMainMode < matlab.unittest.TestCase
             testCase.verifySubstring(tip("CompliancemAEditField"), "current compliance limit", "Back to the voltage mode's tooltips");
         end
 
+        function GuiSenseModeIsSentWithTheRunTest(testCase)
+            %The 2 Wire / 4 Wire drop-down (4 Wire by default) sets how the Main instrument senses, in the commands sent when the sweep is configured
+            pd = testCase.Programme;
+            main = pd.AddInstrument("Keithley2450", ConnectionType="Debug");
+            pd.AddInstrument("Keithley2450", ConnectionType="Debug");
+            cont = pd.AddInstrumentControl(main, "Double 2450 Gate Sweep");
+            warning("off", "MATLAB:structOnObject");
+            testCase.addTeardown(@() warning("on", "MATLAB:structOnObject"));
+            view = struct(cont).GUIView;
+            wires = findobj(struct(view).GridLayout2, "Tag", "WiresDropDown");
+            testCase.assertNotEmpty(wires, "The drop-down is there");
+            testCase.verifyTrue(wires.Value, "4 Wire is the default");
+            testCase.verifyTrue(cont.MainFourWire);
+
+            %Run the (simulated) sweep from the GUI, and wait for it to finish
+            wires.Value = false;
+            pd.Start();
+            view.RunSweep();
+            testCase.verifyTrue(testCase.waitUntil(@() ~cont.MainFourWire), "Run sends the 2 Wire choice to the control");
+            testCase.verifyTrue(any(strcmp(cont.MainLevelCommands(801), "smu.measure.sense = smu.SENSE_2WIRE")), "and its configuration commands set 2 wire sensing");
+            testCase.verifyTrue(testCase.waitUntil(@() string(struct(view).NPLCEditField.Enable) == "on"), "The sweep finishes, ready to Run again");
+        end
+
         function HeadersTest(testCase)
             %Current mode renames the Main instrument's two columns, in
             %the same positions
@@ -304,6 +327,19 @@ classdef test_DoubleGateSweepMainMode < matlab.unittest.TestCase
             previous = gui.ModeDropDown.Value;
             gui.ModeDropDown.Value = mode;
             gui.ModeDropDown.ValueChangedFcn(gui.ModeDropDown, struct("PreviousValue", previous, "Value", mode));
+        end
+
+        function ok = waitUntil(~, condition)
+            %True once the condition holds, checking for up to 10 s while MATLAB handles the timers and callbacks
+            ok = false;
+            deadline = tic;
+            while toc(deadline) < 10
+                if condition()
+                    ok = true;
+                    return;
+                end
+                pause(0.1);
+            end
         end
 
         function gs = headlessControl(testCase)
